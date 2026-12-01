@@ -14,6 +14,16 @@ jobs:
       GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
       RUNTIME_NAME: sougabot-runtime-q7j9q4w7wq64h46q5
     steps:
+      - name: Make the next source scan due
+        run: |
+          gh codespace ssh -c "$RUNTIME_NAME" -- 'cd /workspaces/tg-folder-bridge && .venv/bin/python -' <<'PY'
+          import sqlite3, subprocess
+          from contextlib import closing
+          if subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip() != '479bed9f95200bd4129faf5f8005d401a627b6c3':
+              raise SystemExit('The tested recovery commit must be deployed first')
+          with closing(sqlite3.connect('/workspaces/.tg-runtime/bridge/data/collector.sqlite3',timeout=8)) as db, db:
+              db.execute("UPDATE settings SET value=0 WHERE key=?", ('head:SPXM111_bot',))
+          PY
       - name: Read business state only
         run: |
           gh codespace ssh -c "$RUNTIME_NAME" -- 'cd /workspaces/tg-folder-bridge && .venv/bin/python -' <<'PY'
@@ -59,6 +69,7 @@ jobs:
                   print('links',db.execute('SELECT state,count(*) FROM items GROUP BY state').fetchall())
                   print('cursor',db.execute('SELECT * FROM cursor').fetchall())
                   print('head',db.execute("SELECT key,value FROM settings WHERE key LIKE 'head%'").fetchall())
+                  print('new_source_details',db.execute("SELECT title,state,attempts,observed_count,case when menu_key is null then 0 else 1 end FROM items WHERE priority BETWEEN 1076 AND 1079 ORDER BY priority DESC").fetchall())
                   print('newest_links',db.execute('SELECT title,state FROM items ORDER BY rowid DESC LIMIT 6').fetchall())
               db.close()
           state=root/'automation.json'
