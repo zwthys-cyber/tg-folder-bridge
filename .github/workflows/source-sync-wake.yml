@@ -1,0 +1,38 @@
+name: Wake source synchronization
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/source-sync-wake.yml'
+      - 'deploy/source_wake.py'
+      - 'deploy/recover_collector.py'
+permissions:
+  contents: read
+concurrency:
+  group: source-runtime-recovery
+  cancel-in-progress: false
+jobs:
+  wake:
+    environment: cloudflare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
+      RUNTIME_NAME: sougabot-runtime-q7j9q4w7wq64h46q5
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      EDGE_DATABASE_ID: ${{ vars.EDGE_DATABASE_ID }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the importer and restore stopped services
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            python3 deploy/source_wake.py
+          else
+            python3 deploy/source_wake.py --ensure
+          fi

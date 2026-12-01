@@ -58,6 +58,8 @@ journalctl -u tg-link-collector -n 30 --no-pager
 
 自动扫描仍需要采集运行环境在线。Cloudflare 能提供已有目录，不会替关闭的 Codespaces 执行 Telegram 用户账号采集和媒体转存。编译和测试在 GitHub Actions 执行；不要在当前工作服务器执行恢复检查或测试。
 
+[Wake source synchronization](https://github.com/zwthys-cyber/tg-folder-bridge/actions/workflows/source-sync-wake.yml) 每小时第 17 分钟通过 GitHub Actions 检查云端心跳。心跳超过 3 分钟或未记录时，工作流连接现有 Codespace，启动缺失的采集和转存服务，确认转存心跳恢复。在线服务继续处理原任务。手动运行该工作流可立即检查两个服务，定时任务与手动恢复共用互斥组。工作流沿用 `cloudflare` 环境中的 `CODESPACES_TOKEN`、Cloudflare 凭据和 D1 数据库配置，Codespace 运行时仍按 GitHub 用量计费。
+
 ## 转存完成后的云端目录发布（2026-11-26）
 
 媒体转存与 Cloudflare 目录发布是两个阶段。importer 每 60 秒读取并比较目录快照；无变化不写云端。有变化时按至少 5 分钟的发布间隔合并批量更新，替代旧的一小时轮询。正常情况下待发布变化在约 5 分钟内开始发布，完成时间另含网络传输；网络异常时保留旧目录，每 60 秒重试检查。只有发布成功才更新已同步指纹，失败不会被当作成功。合并发布避免每完成一个媒体文件就重写整份目录，减少 D1 写入消耗。上述时间不包含来源采集与媒体转存，且仍要求 importer 在线。
