@@ -14,16 +14,6 @@ jobs:
       GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
       RUNTIME_NAME: sougabot-runtime-q7j9q4w7wq64h46q5
     steps:
-      - name: Make the next source scan due
-        run: |
-          gh codespace ssh -c "$RUNTIME_NAME" -- 'cd /workspaces/tg-folder-bridge && .venv/bin/python -' <<'PY'
-          import sqlite3, subprocess
-          from contextlib import closing
-          if subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip() != '479bed9f95200bd4129faf5f8005d401a627b6c3':
-              raise SystemExit('The tested recovery commit must be deployed first')
-          with closing(sqlite3.connect('/workspaces/.tg-runtime/bridge/data/collector.sqlite3',timeout=8)) as db, db:
-              db.execute("UPDATE settings SET value=0 WHERE key=?", ('head:SPXM111_bot',))
-          PY
       - name: Read business state only
         run: |
           gh codespace ssh -c "$RUNTIME_NAME" -- 'cd /workspaces/tg-folder-bridge && .venv/bin/python -' <<'PY'
@@ -45,6 +35,14 @@ jobs:
               if filename=='index.sqlite3':
                   print('jobs',db.execute('SELECT state,count(*) FROM jobs GROUP BY state').fetchall())
                   print('latest_jobs',db.execute('SELECT title,state,expected,(SELECT count(*) FROM files WHERE files.job=jobs.id) FROM jobs ORDER BY rowid DESC LIMIT 5').fetchall())
+                  db.execute('ATTACH DATABASE ? AS collector', ((root/'collector.sqlite3').as_uri()+'?mode=ro',))
+                  for title, state, expected, saved, detail in db.execute(
+                      """SELECT i.title,j.state,j.expected,(SELECT count(*) FROM files WHERE job=j.id),j.detail
+                         FROM jobs j JOIN collector.items i ON i.job=j.id WHERE i.priority BETWEEN 1076 AND 1079
+                         ORDER BY i.priority DESC"""):
+                      reasons=[reason for reason in ('来源目录恢复取件失败','来源未返回新的目录入口','目录已更新','来源详情缺少查看内容入口',
+                          '目录点击后未确认预期页面','来源目录按钮已失效','来源历史核对超时','来源已回复开始发送','发送已静默','限流') if reason in (detail or '')]
+                      print('new_import',title,state,expected,saved,reasons)
                   for job, expected, state in db.execute("SELECT id,expected,state FROM jobs WHERE title=?",('反差女主1075',)):
                       files = {(chat,message): key for chat,message,key in db.execute(
                           "SELECT source_chat,source_message,media_key FROM files WHERE job=?",(job,))}
