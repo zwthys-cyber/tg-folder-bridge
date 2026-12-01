@@ -59,9 +59,11 @@ class Ledger:
         for column in ('observed_count', 'refresh_count'):
             if column not in columns:
                 self.db.execute(f'ALTER TABLE items ADD COLUMN {column} INTEGER')
+        if 'menu_key' not in columns:
+            self.db.execute('ALTER TABLE items ADD COLUMN menu_key TEXT')
         self.db.commit()
 
-    def add(self, source, key, title, link, observed_count=None):
+    def add(self, source, key, title, link, observed_count=None, *, menu_key=None):
         with self.db:
             suffix = re.search(r'(\d+)\s*$', title)
             priority = int(suffix[1]) if suffix else 0
@@ -70,6 +72,8 @@ class Ledger:
             self.db.execute('INSERT OR IGNORE INTO discoveries VALUES(?,?)', (source, key))
             if observed_count is not None:
                 self.db.execute('UPDATE items SET observed_count=? WHERE link=?', (observed_count, link))
+            if menu_key is not None:
+                self.db.execute('UPDATE items SET menu_key=? WHERE source=? AND link=?', (menu_key, source, link))
             return added
 
     def seen(self, source, key):
@@ -111,6 +115,11 @@ class Ledger:
                     'ready' if row['attempts'] == 0 else 'review'))
             if row['state'] == 'dispatching' and job['state'] not in ACTIVE | {'complete'}:
                 continue
+            if (state == 'review' and row['attempts'] == 1 and row['menu_key']
+                    and job['state'] == 'needs_review' and job.get('expected') is None
+                    and not job.get('title')):
+                # A verified menu entry gives an empty first import a second route.
+                state = 'ready'
             self.set_state(row, state, job['id'])
 
     def next(self):

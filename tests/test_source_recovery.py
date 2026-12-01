@@ -13,10 +13,10 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             ledger = Path(temporary) / 'collector.sqlite3'
             db = sqlite3.connect(ledger)
-            db.execute('create table items(source,item_key,job,link)')
+            db.execute('create table items(source,item_key,job,link,menu_key)')
             link = 'https://t.me/epan?start=Token'
             key = b'folder_preview_list/7/1/list'.hex()
-            db.execute('insert into items values(?,?,?,?)', ('spxm111_bot', key, 'job', link))
+            db.execute('insert into items values(?,?,?,?,?)', ('spxm111_bot', 'share:'+link, 'job', link, key))
             db.commit()
             db.close()
             directory = NS(text='文件夹列表', data=b'folders', url=None)
