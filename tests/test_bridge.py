@@ -246,6 +246,28 @@ class CloudTransfer(unittest.IsolatedAsyncioTestCase):
         self.bridge.transfer_media.assert_awaited_once()
         self.assertEqual(self.bridge.client.get_messages.await_args.kwargs['min_id'],0)
 
+    async def test_empty_share_falls_back_to_verified_menu_without_mixing_sources(self):
+        old, current = [NS(chat_id=chat, id=5, raw_text='', photo=None,
+                           document=NS(id=chat), buttons=[]) for chat in (101, 102)]
+        self.bridge.client = NS(get_entity=AsyncMock(return_value=NS(id=101, bot=True)),
+                                get_messages=AsyncMock(return_value=[]), send_message=AsyncMock(),
+                                disconnect=AsyncMock())
+        self.bridge.transfer_media = AsyncMock()
+
+        async def open_menu(client, store, job, *args):
+            self.assertFalse(job['chats'])
+            job['chats'].add(102)
+            job['baselines'][102] = 4
+            job['expected'] = 1
+            self.job['events'].put_nowait(old)
+            self.job['events'].put_nowait(current)
+            return True
+
+        with patch('bridge.open_menu_content', side_effect=open_menu) as menu:
+            await self.bridge.collect('https://t.me/epan?start=s_abc', self.job)
+        menu.assert_awaited_once()
+        self.bridge.transfer_media.assert_awaited_once_with(current, (102, 5), self.job)
+
     async def test_resume_uses_saved_complete_plan_and_only_transfers_missing_media(self):
         self.bridge.allowed={'epan'}
         media=[NS(chat_id=101,id=n,raw_text='',photo=None,document=NS(id=n),media=NS(video=False),buttons=[])

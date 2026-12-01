@@ -69,6 +69,21 @@ class StateTests(unittest.TestCase):
         self.assertEqual(ledger.page('source'), (106, 106, 1))
         ledger.db.close()
 
+    def test_empty_import_gets_a_single_retry_after_observing_menu_position(self):
+        ledger = Ledger(':memory:')
+        self.addCleanup(ledger.db.close)
+        link = 'https://t.me/epan?start=Token'
+        jobs = {link: {'state': 'needs_review', 'id': 'job', 'expected': None, 'title': ''}}
+        ledger.add('source', 'share:'+link, 'folder', link)
+        ledger.set_state(ledger.next(), 'submitted', 'job', attempt=True)
+        ledger.reconcile(jobs)
+        self.assertIsNone(ledger.next())
+        ledger.add('source', 'share:'+link, 'folder', link, menu_key='observed')
+        ledger.reconcile(jobs)
+        ledger.set_state(ledger.next(), 'submitted', 'job', attempt=True)
+        ledger.reconcile(jobs)
+        self.assertEqual(ledger.summary(), {'review': 1})
+
     def test_completed_share_needs_a_larger_observed_count_and_a_new_ack(self):
         ledger = Ledger(':memory:')
         self.addCleanup(ledger.db.close)

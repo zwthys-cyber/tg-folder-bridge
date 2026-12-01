@@ -170,7 +170,8 @@ class Catalog:
             title, link = share_link(detail, self.allowed)
             if head and not ledger.known_before_head(self.source, link):
                 new += 1
-            ledger.add(self.source, 'share:' + link, title, link, media_count(detail.raw_text or ''))
+            ledger.add(self.source, 'share:' + link, title, link, media_count(detail.raw_text or ''),
+                       menu_key=number.data.hex())
             print(f'已采集：{title}；目录第 {page}/{total} 页', flush=True)
             backs = [b for b in buttons(detail) if '文件夹列表' in b.text and b.data]
             if len(backs) != 1:

@@ -15,7 +15,9 @@ async def open_menu_content(client, store, job, link, allowed, ledger):
     if not ledger.exists() or job.get('dedup_audit'):
         return False
     with contextlib.closing(sqlite3.connect(ledger.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-        rows = db.execute('SELECT source,item_key FROM items WHERE job=? OR link=?',
+        columns = {row[1] for row in db.execute('PRAGMA table_info(items)')}
+        menu_key = 'coalesce(menu_key,item_key)' if 'menu_key' in columns else 'item_key'
+        rows = db.execute(f'SELECT source,{menu_key} FROM items WHERE job=? OR link=?',
                           (job['id'], canonical(link, allowed))).fetchall()
     if len(rows) != 1:
         return False

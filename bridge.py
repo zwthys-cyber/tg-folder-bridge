@@ -1431,17 +1431,28 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         cached=bool(plan)
         extended_wait = False
         history_checked = False
-        menu_used = False
-        if not cached and not minimum_expected and self.store.get(job['id']).get('title'):
+        menu_checked = False
+
+        async def try_menu():
+            nonlocal menu_checked
+            menu_checked = True
             try:
-                menu_used = await asyncio.wait_for(open_menu_content(
+                opened = await asyncio.wait_for(open_menu_content(
                     self.client, self.store, job, link, self.allowed,
                     self.settings_file.parent / 'collector.sqlite3'), timeout=120)
             except Exception as error:
+                if rate_wait(error, 0) is not None:
+                    raise
                 job['menu_recovery_failed'] = True
                 job['menu_recovery_reason'] = (str(error) if isinstance(error, MenuChangedError)
                                                 else error_detail(error, '来源目录'))
                 raise RuntimeError('来源目录恢复取件失败，需要核对来源入口。') from None
+            if opened:
+                self.store.update(job['id'], 'running', job['expected'])
+            return opened
+        menu_used = False
+        if not cached and not minimum_expected and self.store.get(job['id']).get('title'):
+            menu_used = await try_menu()
         if not cached and not menu_used:
             await follow(link)
         while not cached:
@@ -1477,10 +1488,17 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                         job['events'].put_nowait(message)
                     if recovered:
                         continue
+                if not plan and not menu_checked and not job.get('dedup_audit'):
+                    job['chats'].clear()
+                    job['baselines'].clear()
+                    if await try_menu():
+                        history_checked = False
+                        extended_wait = False
+                        continue
                 if job.get('source_announced') and not plan:
                     job['source_stalled'] = True
                 break
-            if message.id <= job['baselines'].get(message.chat_id, 0):
+            if message.chat_id not in job['chats'] or message.id <= job['baselines'][message.chat_id]:
                 continue
             if '开始发送内容' in (message.raw_text or ''):
                 job['source_announced'] = True
