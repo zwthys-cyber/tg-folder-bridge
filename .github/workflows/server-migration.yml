@@ -1,0 +1,74 @@
+name: Export encrypted server migration snapshot
+on:
+  push:
+    branches: ['migration/server-20261210']
+    paths: ['.github/workflows/server-migration.yml']
+permissions:
+  contents: read
+concurrency:
+  group: source-runtime-recovery
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    environment: cloudflare
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
+      RUNTIME_NAME: sougabot-runtime-q7j9q4w7wq64h46q5
+    steps:
+      - name: Snapshot metadata and encrypt to the destination server certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh codespace ssh -c "$RUNTIME_NAME" -- 'cd /workspaces/tg-folder-bridge && .venv/bin/python -' <<'PY'
+          import os, pathlib, shutil, sqlite3, subprocess, tempfile, json, tarfile
+          os.umask(0o077)
+          runtime=pathlib.Path('/workspaces/.tg-runtime')
+          repo=pathlib.Path('/workspaces/tg-folder-bridge')
+          output=pathlib.Path('/tmp/tg-server-migration.p7m')
+          with tempfile.TemporaryDirectory(prefix='tg-server-migration-') as tmp:
+              root=pathlib.Path(tmp); stage=root/'snapshot'; stage.mkdir()
+              manifest=[]
+              def copy_file(src,dst):
+                  dst.parent.mkdir(parents=True,exist_ok=True)
+                  if src.suffix in {'.sqlite3','.sqlite','.db','.session'}:
+                      source=sqlite3.connect(src.as_uri()+'?mode=ro',uri=True)
+                      target=sqlite3.connect(dst)
+                      try: source.backup(target)
+                      finally: target.close(); source.close()
+                  else: shutil.copy2(src,dst)
+                  dst.chmod(0o600)
+                  manifest.append({'path':str(dst.relative_to(stage)),'bytes':dst.stat().st_size})
+              copy_file(repo/'.env',stage/'repo.env')
+              skip_dirs={'backups','logs','tmp','temp','downloads','media','cache','__pycache__','.venv','node_modules'}
+              for src in runtime.rglob('*'):
+                  rel=src.relative_to(runtime)
+                  if any(part in skip_dirs for part in rel.parts) or not src.is_file() or src.is_symlink(): continue
+                  if src.name.endswith(('-wal','-shm','.log','.pid','.sock')): continue
+                  if src.stat().st_size>128*1024*1024: continue
+                  if src.suffix.lower() in {'.mp4','.mov','.mkv','.heic','.heif','.zip','.gpg','.gz'}: continue
+                  if src.suffix in {'.sqlite3','.sqlite','.db','.session','.json','.jsonl','.py','.conf','.env','.txt'} or src.name.startswith('.'):
+                      copy_file(src,stage/'runtime'/rel)
+              (stage/'manifest.json').write_text(json.dumps(manifest,indent=2))
+              print('Snapshot inventory:',json.dumps(manifest),flush=True)
+              print('Deployed revision:',subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),flush=True)
+              control=[str(repo/'.venv/bin/supervisorctl'),'-c',str(runtime/'supervisord.conf'),'status']
+              print(subprocess.run(control,capture_output=True,text=True).stdout,flush=True)
+              archive=root/'snapshot.tgz'
+              with tarfile.open(archive,'w:gz') as tar: tar.add(stage,arcname='snapshot')
+              cert=root/'recipient.crt';cert.write_text("-----BEGIN CERTIFICATE-----\nMIIFHTCCAwWgAwIBAgIUIJxIImKVUTIyCo+2ZA13HCY/2powDQYJKoZIhvcNAQEL\nBQAwHjEcMBoGA1UEAwwTdGctc2VydmVyLW1pZ3JhdGlvbjAeFw0yNjEyMDkxNzE5\nMDNaFw0yNjEyMTYxNzE5MDNaMB4xHDAaBgNVBAMME3RnLXNlcnZlci1taWdyYXRp\nb24wggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQDPXnOt78EVOARxPiAB\nc0EKQ4BYGxpTBujEdvexnM4j/+tFMbkOwgUF1cZiNLw1laq2g+ZJgnz9kL2loQzL\n54J2FYADh30m1Iijee1FAgiDNEiP+gEubIoy5/MdbVtXtdZpUw+AI2ey2GoyLn50\nIYWrwl6xmCRDWWLMH7guEkTapquBXDISuGfTaoJmCKMnrXYuSUrYn1oYI/SvbEGB\n3ZsBlvwYzqlq7nywXRcrC/D5S5U2vS1cWTs0zr/GH2YdNIY/RhiKgNsr5J4XU3Vo\nBUxaKJWWUbCiGLuqO3a4KUJfCVaGrvzyTd2O2eHUwtA5O0fzuKZmenekZERceypj\nkKfZBnMKcLSzdUBQUWbUR0TpGEXfKHpT32HJ8l9DoVJ8CVTCWdbElTgenMBxCybF\nnoLnH/nT8H1oMvUz8TrTbVF/IF/8xlorBMdM1A7rDj9/MnEEkWwlemwPXZDuoGzz\nHQJZMc7qcXOCJUmkSm88/T8jTNS1yskIuMhI/uDNj2pokV/zaqSOenobPKqxbJna\nAasjTGJvR8GEBo8I6Imds3tIA1kaSjvjTF1yLteDUja79jGWCHp/pZuuIsS77Fwn\nhlwax//ZTOPHigVnQWjUwDUpNZynmX3peu/ZMlYLtQUsHTJddplLBVfUKc0Z7QOD\n2EYkIb8FZq2hAx96uVYCoFNoqwIDAQABo1MwUTAdBgNVHQ4EFgQUw1kyXgHGp3+0\nkPOsOAarHfoYdD4wHwYDVR0jBBgwFoAUw1kyXgHGp3+0kPOsOAarHfoYdD4wDwYD\nVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAgEApL8PxsP2k1FJrANrVv7u\nIyVNYdKW9BMFpPvyZcCoPF+95vNVaEed6Jo0YpEzgWWQO8AjY305IWyHF6ag4uUv\nspd+M3KSZ0zYatpJLwrKPUn5giYt9G2ymoPp6xbkdmBrN/9qe8eHCWGEuHY5Otv0\n2kyo2dZKMDP+TrqKt8I4VgkcmC0Bql8NNNqHfcKKqjcbqIq8CGLWFcAL4d6RrMaX\nlNaAKM9JWIB2Zn6Wwa+jg39IjPIucpCBvtg2/KLZCDXAXU0pPCSIVIX4P9+epyMa\nbD5FSAcFw+gyXwd2gG5I0hmtuFYUkTMWm7pSnHvqEl3tP7tvB2jMCktZJLb7mHJe\nf/IUAb21mPgyOwyIiUGvCdoNJeRl3YNNv1/kmlHKSqcXTQNdosms5CuMqYx4eeuC\n53Z+NOWp6O3bECD9VU4lrb8FYyRT1qPU7/vCqIkYTxsFkxIFwsQJGkVVXEtJ2XJz\nJ9kpUiIWQ9yV8SA3oONKpYap2viHtW1Vm1VzM7Z8Wfi/+9+NnSm2LOedicBc1mgW\nwPcpvdg1fNo2Oi64edRtP6tqFEOR/eaMkl3SJJJWFtvrXWrbf17kEt2gKw9eZJRh\neOQAglZAGvIxTscplPga6BK+CLZ1uchZu4L37TTdhRn78lmm9TASVbpcX1M225He\nijJCG2n7fXB9X1xkNes7Rps=\n-----END CERTIFICATE-----")
+              subprocess.run(['openssl','cms','-encrypt','-binary','-aes256','-outform','DER','-in',str(archive),'-out',str(output),str(cert)],check=True)
+              output.chmod(0o600)
+          print('Encrypted snapshot ready:',output.stat().st_size,flush=True)
+          PY
+          gh codespace cp "remote:/tmp/tg-server-migration.p7m" ./tg-server-migration.p7m -c "$RUNTIME_NAME"
+          sha256sum tg-server-migration.p7m > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-server-migration
+          path: |
+            tg-server-migration.p7m
+            SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
