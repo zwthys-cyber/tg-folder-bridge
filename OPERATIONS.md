@@ -66,6 +66,10 @@ hybrid 机器人的轮询与发送必须保持同一个入口。即便回退代�
 切换前等待云端发送完成，最终同步用户偏好，再停止 Webhook（保留 pending updates）。
 设置 `EDGE_MODE=0`，仅启动 `main.py` 独立轮询入口，停用 `edge_importer.py`；
 两者不能同时接收同一机器人的更新。确认目录、收藏、取回和通知设置均正常后再恢复采集。
+独立服务示例为 `deploy/tg-folder-server.service`。旧 Cloudflare 的列表、详情、收藏、
+查看内容及通知按钮可转交本地处理；已使用的取件卡片会保持失效，未知历史发送不自动重播。
+旧搜索和跳页会话请重新打开新菜单。Cloudflare 的定时备份仅在
+`SERVING_RUNTIME=cloudflare` 时自动运行，仍可手动备份保留的 D1 数据。
 
 ### 原索引不可用时保留公开目录
 

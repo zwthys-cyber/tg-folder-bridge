@@ -126,6 +126,8 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         for command in ('notifications','subscribe','unsubscribe'):
             app.add_handler(CommandHandler(command,self.notifications_command),group=-100)
         app.add_handler(CallbackQueryHandler(self.notice_callback,pattern=r'^bridge_notice:'),group=-100)
+        app.add_handler(CallbackQueryHandler(self.legacy_callback,
+            pattern=r'^(list|favorites|open|view|fav|unfav|notice|jump|search|received|retry):'),group=-100)
         app.add_handler(CommandHandler('help', self.help_command), group=-100)
         app.add_handler(CommandHandler('admin', self.admin_command), group=-100)
         app.add_handler(CommandHandler('failures', self.failures_command), group=-100)
@@ -259,6 +261,16 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         return bool(job and ((uid in self.owners and job['owner'] == uid)
                             or (not job.get('catalog_hidden') and
                                 (job['state'] == 'complete' or job.get('audit_public') or job.get('partial_notice')))))
+
+    async def legacy_callback(self, update, context):
+        from legacy_callbacks import native_data, adapted_update
+        data = native_data(update.callback_query.data)
+        if not data:
+            await update.callback_query.answer('服务已迁移，请发送 /start 使用新菜单；未确认的历史发送请先核对聊天。', show_alert=True)
+            raise ApplicationHandlerStop
+        converted = adapted_update(update, data)
+        handler = self.notice_callback if data.startswith('bridge_notice:') else self.catalog_callback
+        return await handler(converted, context)
 
     async def start_command(self, update, context):
         if update.effective_chat.type == 'private':

@@ -53,7 +53,7 @@ class Notifications:
         raise ApplicationHandlerStop
 
     def publish_ready(self):
-        jobs=self.store.db.execute("SELECT id FROM jobs WHERE state='complete' AND id NOT IN (SELECT job FROM notice_events)").fetchall()
+        jobs=self.store.db.execute("SELECT id FROM jobs WHERE state='complete' AND catalog_hidden=0 AND id NOT IN (SELECT job FROM notice_events)").fetchall()
         with self.store.db:
             for (job,) in jobs:
                 self.store.db.execute('INSERT INTO notice_events VALUES(?,?)',(job,time.time()))
@@ -70,7 +70,7 @@ class Notifications:
         if not current or current['state']!='queued':return
         row=dict(row,attempts=current['attempts'])
         job=self.store.get(row['job'])
-        if not self.subscribed(row['owner']) or not job or (job['state']!='complete' and not job.get('audit_public')):
+        if not self.subscribed(row['owner']) or not job or job.get('catalog_hidden') or (job['state']!='complete' and not job.get('audit_public')):
             with self.store.db:
                 self.store.db.execute("UPDATE notice_queue SET state='cancelled' WHERE job=? AND owner=?",(row['job'],row['owner']))
             return

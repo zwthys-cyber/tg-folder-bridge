@@ -25,6 +25,9 @@ def restore(edge_database, index, bot_id):
         subscribers = [tuple(r) for r in edge.execute('SELECT owner,enabled FROM subscribers')]
         seen = [row[0] for row in edge.execute('SELECT job FROM notice_seen')]
         events = [dict(row) for row in edge.execute('SELECT * FROM events')]
+        tables = {r[0] for r in edge.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        panels = [tuple(r) for r in edge.execute('SELECT chat,message,stats FROM panels')] if 'panels' in tables else []
+        used_cards = [tuple(r) for r in edge.execute('SELECT chat,origin FROM views')] if 'views' in tables else []
     index = Path(index)
     if index.exists():
         with sqlite3.connect(index.resolve().as_uri() + '?mode=ro', uri=True) as check:
@@ -77,6 +80,8 @@ def restore(edge_database, index, bot_id):
             db.executemany('INSERT OR IGNORE INTO notice_events VALUES(?,?)', [(job, 0) for job in set(seen) | published])
             db.executemany('INSERT OR REPLACE INTO edge_legacy_events VALUES(?,?)',
                            [(event['id'], json.dumps(event, ensure_ascii=False)) for event in events])
+            db.executemany('INSERT OR IGNORE INTO catalog_panels VALUES(?,?,?)', panels)
+            db.executemany('INSERT OR IGNORE INTO retired_menus VALUES(?,?)', used_cards)
             report = dict(published_folders=len(folders), published_media=sum(len(f['items']) for f in folders),
                           favorites=len(favorites), subscribers=len(subscribers),
                           held_same_title_jobs=len(hidden), legacy_events=len(events),
