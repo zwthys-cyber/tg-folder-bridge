@@ -176,6 +176,13 @@ class Store:
                 position INTEGER, name TEXT, size INTEGER, kind TEXT,
                 PRIMARY KEY(job,source_chat,source_message)
             );
+            CREATE TABLE IF NOT EXISTS archived_jobs (
+                job TEXT PRIMARY KEY,generation TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS archive_entries (
+                job TEXT,position INTEGER,name TEXT,size INTEGER,kind TEXT,
+                PRIMARY KEY(job,position)
+            );
         ''')
         columns = {x['name'] for x in self.db.execute('PRAGMA table_info(files)')}
         view_columns = {x['name'] for x in self.db.execute('PRAGMA table_info(view_sessions)')}
@@ -211,6 +218,8 @@ class Store:
         for column in ('source_created_at', 'source_updated_at', 'cover_file_id', 'partial_notice'):
             if column not in job_columns:
                 self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT DEFAULT ''")
+        if 'catalog_hidden' not in job_columns:
+            self.db.execute('ALTER TABLE jobs ADD COLUMN catalog_hidden INTEGER DEFAULT 0')
         if not had_notices:
             # Enabling the feature must never broadcast the whole existing catalog.
             self.db.execute("INSERT OR IGNORE INTO notice_events SELECT id,0 FROM jobs WHERE state='complete' OR audit_public=1")
@@ -309,9 +318,12 @@ class Store:
 
     def files(self, job):
         return [dict(x) for x in self.db.execute(
-            '''SELECT f.*, e.name AS source_name, e.size AS file_size, e.kind AS source_kind
+            '''SELECT f.*, coalesce(e.name,a.name) AS source_name,
+              coalesce(e.size,a.size) AS file_size, coalesce(e.kind,a.kind) AS source_kind
             FROM files f LEFT JOIN source_entries e ON e.job=f.job
               AND e.source_chat=f.source_chat AND e.source_message=f.source_message
+            LEFT JOIN archive_entries a ON a.job=f.job AND a.position=f.source_message
+              AND f.source_chat='archive:'||f.job
             WHERE f.job=? ORDER BY COALESCE(
               (SELECT MIN(p.position) FROM source_entries p WHERE p.job=f.job AND
                 ((p.source_chat=f.source_chat AND p.source_message=f.source_message) OR
@@ -392,8 +404,9 @@ class Store:
     def favorite_catalog(self, owner):
         return [dict(r) for r in self.db.execute('''SELECT j.*,count(f.file_id) AS file_count
             FROM favorites v JOIN jobs j ON j.id=v.job JOIN files f ON f.job=j.id
-            WHERE v.owner=? AND (j.state='complete' OR length(j.partial_notice)>0 OR j.audit_public=1 OR j.owner=?)
-            GROUP BY j.id ORDER BY j.rowid DESC''', (owner,owner))]
+            WHERE v.owner=? AND (j.catalog_hidden=0 OR j.owner=?)
+              AND (j.state='complete' OR length(j.partial_notice)>0 OR j.audit_public=1 OR j.owner=?)
+            GROUP BY j.id ORDER BY j.rowid DESC''', (owner,owner,owner))]
 
     def start_view(self, owner, job, details_sent=False):
         sid=secrets.token_hex(6)
@@ -533,17 +546,20 @@ class Store:
     def catalog(self):
         return [dict(x) for x in self.db.execute('''
             SELECT jobs.*, count(files.file_id) AS file_count FROM jobs
-            JOIN files ON files.job=jobs.id WHERE (jobs.state='complete' OR length(jobs.partial_notice)>0 OR jobs.audit_public=1)
+            JOIN files ON files.job=jobs.id WHERE jobs.catalog_hidden=0
+              AND (jobs.state='complete' OR length(jobs.partial_notice)>0 OR jobs.audit_public=1)
             GROUP BY jobs.id ORDER BY jobs.rowid DESC
         ''')]
 
     def resource_stats(self):
         row=self.db.execute('''SELECT count(DISTINCT j.id) AS folders,count(*) AS media,
-            coalesce(sum(coalesce(e.kind,f.kind)='photo'),0) AS photos,
-            coalesce(sum(coalesce(e.kind,f.kind)='video'),0) AS videos
+            coalesce(sum(coalesce(e.kind,a.kind,f.kind)='photo'),0) AS photos,
+            coalesce(sum(coalesce(e.kind,a.kind,f.kind)='video'),0) AS videos
             FROM jobs j JOIN files f ON f.job=j.id LEFT JOIN source_entries e
               ON e.job=f.job AND e.source_chat=f.source_chat AND e.source_message=f.source_message
-            WHERE j.state='complete' OR length(j.partial_notice)>0 OR j.audit_public=1''').fetchone()
+            LEFT JOIN archive_entries a ON a.job=f.job AND a.position=f.source_message
+              AND f.source_chat='archive:'||f.job
+            WHERE j.catalog_hidden=0 AND (j.state='complete' OR length(j.partial_notice)>0 OR j.audit_public=1)''').fetchone()
         # Match folder details: media entries plus one information message
         # per folder, excluding navigation and repeated deliveries.
         return dict(folders=row['folders'],messages=row['media']+row['folders'],
@@ -554,9 +570,10 @@ class Store:
             SELECT jobs.*, count(files.file_id) AS file_count FROM jobs
             JOIN files ON files.job=jobs.id
             WHERE instr(lower(jobs.title), lower(?)) > 0
+              AND (jobs.catalog_hidden=0 OR (? AND jobs.owner=?))
               AND (jobs.state='complete' OR length(jobs.partial_notice)>0 OR jobs.audit_public=1 OR (? AND jobs.owner=?))
             GROUP BY jobs.id ORDER BY jobs.rowid DESC
-        ''', (query, int(owned), uid))]
+        ''', (query, int(owned), uid, int(owned), uid))]
 
     def add_file(self, job, source, message, file_id, kind, caption=None, source_media_key='', has_thumbnail=False, replace=False):
         if replace:
