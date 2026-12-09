@@ -1,0 +1,59 @@
+name: Export encrypted Cloudflare migration backup
+on:
+  push:
+    branches: ['migration/server-20261210']
+    paths: ['.github/workflows/server-edge-snapshot.yml']
+permissions:
+  contents: read
+concurrency:
+  group: edge-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    environment: cloudflare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      EDGE_DATABASE_ID: ${{ vars.EDGE_DATABASE_ID }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Configure the existing D1 database
+        run: |
+          python3 - <<'PY'
+          import json,os,uuid
+          for name in ('CLOUDFLARE_API_TOKEN','CLOUDFLARE_ACCOUNT_ID','EDGE_DATABASE_ID'):
+              if not os.environ.get(name):raise SystemExit('Missing configuration: '+name)
+          uuid.UUID(os.environ['EDGE_DATABASE_ID'])
+          config=json.load(open('edge/wrangler.jsonc'))
+          config['d1_databases'][0]['database_id']=os.environ['EDGE_DATABASE_ID']
+          open('edge/wrangler.jsonc','w').write(json.dumps(config)+'\n')
+          PY
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: edge
+      - name: Export and encrypt to the destination server
+        working-directory: edge
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/edge-d1.sql"' EXIT
+          npx wrangler d1 export sougabot-catalog --remote --output "$RUNNER_TEMP/edge-d1.sql"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          Path(os.environ['RUNNER_TEMP'],'recipient.crt').write_text("-----BEGIN CERTIFICATE-----\nMIIFHTCCAwWgAwIBAgIUIJxIImKVUTIyCo+2ZA13HCY/2powDQYJKoZIhvcNAQEL\nBQAwHjEcMBoGA1UEAwwTdGctc2VydmVyLW1pZ3JhdGlvbjAeFw0yNjEyMDkxNzE5\nMDNaFw0yNjEyMTYxNzE5MDNaMB4xHDAaBgNVBAMME3RnLXNlcnZlci1taWdyYXRp\nb24wggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQDPXnOt78EVOARxPiAB\nc0EKQ4BYGxpTBujEdvexnM4j/+tFMbkOwgUF1cZiNLw1laq2g+ZJgnz9kL2loQzL\n54J2FYADh30m1Iijee1FAgiDNEiP+gEubIoy5/MdbVtXtdZpUw+AI2ey2GoyLn50\nIYWrwl6xmCRDWWLMH7guEkTapquBXDISuGfTaoJmCKMnrXYuSUrYn1oYI/SvbEGB\n3ZsBlvwYzqlq7nywXRcrC/D5S5U2vS1cWTs0zr/GH2YdNIY/RhiKgNsr5J4XU3Vo\nBUxaKJWWUbCiGLuqO3a4KUJfCVaGrvzyTd2O2eHUwtA5O0fzuKZmenekZERceypj\nkKfZBnMKcLSzdUBQUWbUR0TpGEXfKHpT32HJ8l9DoVJ8CVTCWdbElTgenMBxCybF\nnoLnH/nT8H1oMvUz8TrTbVF/IF/8xlorBMdM1A7rDj9/MnEEkWwlemwPXZDuoGzz\nHQJZMc7qcXOCJUmkSm88/T8jTNS1yskIuMhI/uDNj2pokV/zaqSOenobPKqxbJna\nAasjTGJvR8GEBo8I6Imds3tIA1kaSjvjTF1yLteDUja79jGWCHp/pZuuIsS77Fwn\nhlwax//ZTOPHigVnQWjUwDUpNZynmX3peu/ZMlYLtQUsHTJddplLBVfUKc0Z7QOD\n2EYkIb8FZq2hAx96uVYCoFNoqwIDAQABo1MwUTAdBgNVHQ4EFgQUw1kyXgHGp3+0\nkPOsOAarHfoYdD4wHwYDVR0jBBgwFoAUw1kyXgHGp3+0kPOsOAarHfoYdD4wDwYD\nVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAgEApL8PxsP2k1FJrANrVv7u\nIyVNYdKW9BMFpPvyZcCoPF+95vNVaEed6Jo0YpEzgWWQO8AjY305IWyHF6ag4uUv\nspd+M3KSZ0zYatpJLwrKPUn5giYt9G2ymoPp6xbkdmBrN/9qe8eHCWGEuHY5Otv0\n2kyo2dZKMDP+TrqKt8I4VgkcmC0Bql8NNNqHfcKKqjcbqIq8CGLWFcAL4d6RrMaX\nlNaAKM9JWIB2Zn6Wwa+jg39IjPIucpCBvtg2/KLZCDXAXU0pPCSIVIX4P9+epyMa\nbD5FSAcFw+gyXwd2gG5I0hmtuFYUkTMWm7pSnHvqEl3tP7tvB2jMCktZJLb7mHJe\nf/IUAb21mPgyOwyIiUGvCdoNJeRl3YNNv1/kmlHKSqcXTQNdosms5CuMqYx4eeuC\n53Z+NOWp6O3bECD9VU4lrb8FYyRT1qPU7/vCqIkYTxsFkxIFwsQJGkVVXEtJ2XJz\nJ9kpUiIWQ9yV8SA3oONKpYap2viHtW1Vm1VzM7Z8Wfi/+9+NnSm2LOedicBc1mgW\nwPcpvdg1fNo2Oi64edRtP6tqFEOR/eaMkl3SJJJWFtvrXWrbf17kEt2gKw9eZJRh\neOQAglZAGvIxTscplPga6BK+CLZ1uchZu4L37TTdhRn78lmm9TASVbpcX1M225He\nijJCG2n7fXB9X1xkNes7Rps=\n-----END CERTIFICATE-----")
+          PY
+          mkdir -p backup-output
+          openssl cms -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/edge-d1.sql" -out backup-output/edge-d1.sql.p7m "$RUNNER_TEMP/recipient.crt"
+          cd backup-output
+          sha256sum edge-d1.sql.p7m > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-edge-server-migration
+          path: edge/backup-output/
+          retention-days: 1
+          if-no-files-found: error
