@@ -16,6 +16,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   wake:
+    # Server migrations opt out of starting the retired Codespace.
+    # Set SOURCE_RUNTIME=codespaces only for an explicit rollback.
+    if: ${{ vars.SOURCE_RUNTIME == 'codespaces' }}
     environment: cloudflare
     runs-on: ubuntu-24.04
     timeout-minutes: 10

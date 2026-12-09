@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import datetime
 import json
+import hashlib
 import shutil
 import sqlite3
 from pathlib import Path
@@ -46,6 +47,18 @@ def backup(project, destination, bot_dir=None, keep=7):
         if (project / '.env').exists():
             shutil.copyfile(project / '.env', staging / 'bridge.env')
             (staging / 'bridge.env').chmod(0o600)
+        for key, name in (('SERVING_ARCHIVE', 'serving-archive.json'),
+                          ('RECOVERY_SOURCES', 'recovery-sources.json')):
+            if not config.get(key):
+                continue
+            archive = Path(config[key])
+            if not archive.is_absolute():
+                archive = project / archive
+            raw = archive.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != config.get(key + '_SHA256'):
+                raise ValueError('Recovery file integrity check failed')
+            (staging / name).write_bytes(raw)
+            (staging / name).chmod(0o600)
         if bot_dir:
             bot_dir = Path(bot_dir)
             for relative in ('.bot-token', '.admin-id', 'bot.py'):

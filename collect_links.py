@@ -15,6 +15,7 @@ from telethon.sessions import MemorySession
 from collector_state import ACTIVE, Ledger, existing_jobs
 from source_catalog import Catalog, MenuChangedError
 from source_lock import source_lease
+from catalog_recovery import source_policy
 import automation_control as control
 
 
@@ -60,7 +61,15 @@ async def dispatch(client, target, ledger, index, owner, allowed, root):
     # Unknown command delivery must be reconciled, never blindly repeated.
     if ledger.db.execute("SELECT 1 FROM items WHERE state='dispatching' LIMIT 1").fetchone():
         return False
+    recovery = source_policy()
     for item in ledger.pending():
+        historic = recovery['links'].get(item['link'])
+        if historic:
+            ledger.set_state(item, 'ignored', historic.get('job'))
+            continue
+        if item['title'] in recovery['titles']:
+            ledger.set_state(item, 'review')
+            continue
         job = jobs.get(item['link'])
         refresh = ledger.refresh_target(item, job)
         if job and job['state'] == 'complete':
