@@ -465,6 +465,15 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         except ValueError as exc:
             await update.message.reply_text(str(exc))
             raise ApplicationHandlerStop from exc
+        from catalog_recovery import source_policy
+        from collector_state import canonical
+        historic = source_policy()['links'].get(canonical(link, self.allowed))
+        if historic:
+            if historic.get('published'):
+                await update.message.reply_text('该分享属于已保留的历史目录，请从 /start 打开；来源索引核验完成前暂停重复导入。')
+            else:
+                await update.message.reply_text('该分享有历史任务记录，原任务状态尚未恢复；已暂停重新导入，避免恢复已停止的任务。')
+            raise ApplicationHandlerStop
         existing = self.store.find_link(update.effective_user.id, link, self.allowed)
         if existing:
             await update.message.reply_text(

@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import uuid
 from pathlib import Path
 from core import Store
+from catalog_recovery import preserve_archive
 
 
 def snapshot(path):
@@ -39,9 +40,9 @@ def snapshot(path):
             if len(json.dumps(folder, ensure_ascii=False).encode()) > 900000:
                 raise ValueError('Folder exceeds D1 row budget: ' + job['id'])
             folders.append(folder)
-        return dict(folders=folders,
+        return preserve_archive(dict(folders=folders,
                     favorites=[dict(x) for x in store.db.execute('SELECT owner,job FROM favorites')],
-                    subscribers=[dict(x) for x in store.db.execute('SELECT owner,enabled FROM subscribers')])
+                    subscribers=[dict(x) for x in store.db.execute('SELECT owner,enabled FROM subscribers')]))
     finally:
         store.db.close()
 
@@ -79,6 +80,8 @@ class EdgeClient:
             time.sleep(2**attempt)
 
     def publish(self, data, bot_id, seed=False):
+        if data.get('archive_bot_id', bot_id) != bot_id:
+            raise ValueError('Serving archive belongs to a different bot')
         generation = uuid.uuid4().hex
         self.call('sync/begin', dict(id=generation, bot_id=bot_id, count=len(data['folders'])))
         with ThreadPoolExecutor(max_workers=4) as pool:
