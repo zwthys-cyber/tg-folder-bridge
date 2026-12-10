@@ -2,11 +2,15 @@
 
 当前说明对应 **Bridge 0.13.0**。通过专用 Telegram 用户账号读取允许访问的分享，将原文件保存到自己的机器人，再用自己的 `file_id` 提供浏览、取回和收藏。Python 3.11–3.13；依赖以 [requirements.txt](requirements.txt) 为准。
 
-## 新增：常驻日常服务
+## 部署模式
+
+维护者当前使用独立 Linux 服务器：日常浏览、收藏、订阅、已有文件取回、采集和转存均由服务器运行。
+机器人通过唯一的长轮询入口接收更新；媒体继续由 Telegram 保存。[独立部署](DEPLOY.md)与
+[Cloudflare 数据迁回服务器](OPERATIONS.md)均有说明。当前验收记录见 [DEPLOYMENT_STATUS.md](DEPLOYMENT_STATUS.md)。
 
 [Cloudflare 模式](CLOUDFLARE.md)把日常浏览、收藏、订阅和已有文件发送放到 Workers + D1 + Queues，Codespaces 只在采集与转存时运行。代码包含 Webhook、目录迁移、转存专用入口、GitHub CI 和手动部署流程；**拉取代码不会自动迁移线上服务**。保留原机器人 Token 和文件索引，无需重传已有媒体。新模式需要单独配置 Cloudflare、迁移用户偏好、切换唯一更新入口；免费额度与当前兼容边界见部署文档。
 
-维护者现有部署已完成 Cloudflare 切换，实际验收与备份记录见 [DEPLOYMENT_STATUS.md](DEPLOYMENT_STATUS.md)。其他部署仍需按迁移文档配置，不会因拉取代码自行改动线上入口。
+Cloudflare 分层模式仍为可选方案。其他部署须自行按对应文档配置，拉取代码不会改动线上入口。
 
 ## 用户界面
 
