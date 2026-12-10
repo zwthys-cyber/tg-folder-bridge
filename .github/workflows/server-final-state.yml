@@ -1,3 +1,4 @@
+# Final snapshot after Webhook removal; pending updates are retained by Telegram.
 name: Final encrypted state export for standalone migration
 on:
   push:
