@@ -330,9 +330,12 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         try:
             parts = query.data.split(':')
             if parts[0]=='bridge_view' and len(parts)==3 and parts[2]=='1':
-                await query.answer()
-                accepted=await self.queue_whole_folder(context.bot,update.effective_user.id,
-                    self.store.get(parts[1]),query.message.message_id)
+                acknowledgement = asyncio.create_task(query.answer())
+                try:
+                    accepted=await self.queue_whole_folder(context.bot,update.effective_user.id,
+                        self.store.get(parts[1]),query.message.message_id)
+                finally:
+                    await acknowledgement
                 if accepted:await retire_menu(self,context.bot,update.effective_chat.id,query.message)
                 raise ApplicationHandlerStop
             if parts[0] in {'bridge_catalog','bridge_favorites'}:

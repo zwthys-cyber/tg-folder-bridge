@@ -2,12 +2,14 @@
 import asyncio
 import contextlib
 import json
+import os
 from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup as Keyboard
 from telegram import InputMediaPhoto, InputMediaVideo, InputMediaDocument
 from telegram.error import RetryAfter, BadRequest, Forbidden
 from telegram.ext import ApplicationHandlerStop
 from catalog_ui import folder_details, favorite_button
 from menu_actions import menu_guard, retire_menu
+from delivery_pacing import DeliveryPacer
 
 
 class DeliveryPaused(Exception):
@@ -34,6 +36,22 @@ def batches(items):
 
 
 class WholeDelivery:
+    def delivery_concurrency(self):
+        return max(1, min(8, int(os.getenv('DELIVERY_CONCURRENCY', '3'))))
+
+    def delivery_event(self):
+        if not hasattr(self, '_delivery_event'):
+            self._delivery_event = asyncio.Event()
+        return self._delivery_event
+
+    def wake_deliveries(self):
+        self.delivery_event().set()
+
+    async def wait_delivery_budget(self, owner, intent):
+        if not hasattr(self, '_delivery_pacer'):
+            self._delivery_pacer = DeliveryPacer()
+        await self._delivery_pacer.acquire(owner, intent)
+
     def delivery(self,sid,uid=None):
         row=self.store.db.execute('SELECT * FROM deliveries WHERE id=?',(sid,)).fetchone()
         return dict(row) if row and (uid is None or row['owner']==uid) else None
@@ -45,6 +63,8 @@ class WholeDelivery:
             else:
                 self.store.db.execute('UPDATE deliveries SET state=?,pending=?,error=? WHERE id=?',
                                       (state,json.dumps(pending) if pending else '',error,sid))
+        if state == 'queued':
+            self.wake_deliveries()
 
     def delivery_keys(self,row):
         sid=row['id'];job=self.store.get(row['job'])
@@ -103,8 +123,9 @@ class WholeDelivery:
         with self.store.db:
             self.store.db.execute('INSERT INTO deliveries(id,owner,job,origin,state,plan) VALUES(?,?,?,?,?,?)',
                                   (progress.id,uid,job['id'],origin,'queued',json.dumps(plan)))
-        ahead=self.store.db.execute("SELECT 1 FROM deliveries WHERE id<>? AND state IN ('queued','running','stopping') LIMIT 1",(progress.id,)).fetchone()
-        if ahead:
+        self.wake_deliveries()
+        ahead=self.store.db.execute("SELECT count(*) FROM deliveries WHERE id<>? AND state IN ('queued','running','stopping')",(progress.id,)).fetchone()[0]
+        if ahead >= self.delivery_concurrency():
             await self.delivery_status(bot,self.delivery(progress.id,uid))
         return True
 
@@ -132,11 +153,17 @@ class WholeDelivery:
                 if self.delivery(sid)['state']=='stopping':
                     self.delivery_state(sid,'paused',pending={})
                     raise DeliveryPaused
+                await self.wait_delivery_budget(row['owner'], row['_intent'])
+                if self.delivery(sid)['state']=='stopping':
+                    self.delivery_state(sid,'paused',pending={})
+                    raise DeliveryPaused
                 # Restore intent immediately before the next network attempt.
                 self.delivery_state(sid,'running',pending=row['_intent'])
 
     async def delivery_step(self,row,pending,call,accepted):
         sid=row['id']
+        if self.delivery(sid)['state']=='stopping':raise DeliveryPaused
+        await self.wait_delivery_budget(row['owner'], pending)
         if self.delivery(sid)['state']=='stopping':raise DeliveryPaused
         self.delivery_state(sid,'running',pending=pending)
         row['_intent']=pending
@@ -187,7 +214,6 @@ class WholeDelivery:
                 pending={'kind':'media','items':group}
                 await self.delivery_step(row,pending,lambda:self.send_delivery_batch(bot,uid,group),
                                          lambda:self.accepted_delivery_intent(row,pending))
-                await asyncio.sleep(1)
             pending={'kind':'footer'}
             await self.delivery_step(row,pending,lambda:bot.send_message(uid,
                 f'✅ 文件夹内容发送完成\n\n共发送 {progress.message_count} 条消息',
@@ -212,22 +238,52 @@ class WholeDelivery:
             with contextlib.suppress(Exception):
                 await self.delivery_status(bot,self.delivery(sid))
 
+    async def run_delivery(self, row):
+        try:
+            await self.execute_delivery(row)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            current = self.delivery(row['id'])
+            self.delivery_state(row['id'], 'uncertain' if current['pending'] else 'paused',
+                                error=type(error).__name__)
+            print('连续发送状态通知失败：'+type(error).__name__, flush=True)
+
     async def delivery_loop(self):
         self.recover_deliveries()
-        while True:
-            row=self.store.db.execute("SELECT * FROM deliveries WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
-            if row:
-                try:
-                    await self.execute_delivery(dict(row))
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    current=self.delivery(row['id'])
-                    self.delivery_state(row['id'],'uncertain' if current['pending'] else 'paused',error=type(error).__name__)
-                    print('连续发送状态通知失败：'+type(error).__name__,flush=True)
-                    await asyncio.sleep(1)
-            else:
-                await asyncio.sleep(.5)
+        event = self.delivery_event()
+        active = {}
+        try:
+            while True:
+                event.clear()
+                for sid, (owner, task) in list(active.items()):
+                    if task.done():
+                        await task
+                        del active[sid]
+                owners = {owner for owner, _ in active.values()}
+                rows = self.store.db.execute("SELECT * FROM deliveries WHERE state='queued' ORDER BY rowid").fetchall()
+                for row in rows:
+                    if len(active) >= self.delivery_concurrency():
+                        break
+                    if row['owner'] in owners:
+                        continue
+                    with self.store.db:
+                        claimed = self.store.db.execute("UPDATE deliveries SET state='running' WHERE id=? AND state='queued'",
+                                                        (row['id'],)).rowcount
+                    if not claimed:
+                        continue
+                    task = asyncio.create_task(self.run_delivery(dict(row)))
+                    active[row['id']] = (row['owner'], task)
+                    owners.add(row['owner'])
+                    task.add_done_callback(lambda completed: event.set())
+                # Queue writes and completed deliveries wake this immediately.
+                await event.wait()
+        finally:
+            tasks = [task for _, task in active.values()]
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     @menu_guard
     async def delivery_callback(self,update,context):
@@ -249,6 +305,7 @@ class WholeDelivery:
                 if action=='received' and pending:self.accepted_delivery_intent(row,pending)
                 state='complete' if action=='received' and pending.get('kind')=='footer' else 'queued'
                 self.store.db.execute("UPDATE deliveries SET state=?,pending='' WHERE id=?",(state,row['id']))
+        self.wake_deliveries()
         await query.answer()
         await self.delivery_status(context.bot,self.delivery(row['id']))
         await retire_menu(self,context.bot,update.effective_chat.id,query.message)

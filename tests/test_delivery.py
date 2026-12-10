@@ -28,9 +28,10 @@ class WholeFolder(unittest.IsolatedAsyncioTestCase):
         for i,kind in enumerate(pattern):
             self.app.store.add_file('job',(1,i),NS(chat_id=7,message_id=i),str(i),kind,caption='')
         self.sleep=patch('delivery.asyncio.sleep',new_callable=AsyncMock);self.sleep.start()
+        self.budget=patch.object(self.app,'wait_delivery_budget',new_callable=AsyncMock);self.budget.start()
 
     async def asyncTearDown(self):
-        self.sleep.stop();self.app.store.db.close();self.tmp.cleanup()
+        self.budget.stop();self.sleep.stop();self.app.store.db.close();self.tmp.cleanup()
 
     async def enqueue(self,uid=7,origin=42):
         await self.app.queue_whole_folder(self.bot,uid,self.app.store.get('job'),origin)
