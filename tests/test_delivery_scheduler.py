@@ -23,6 +23,7 @@ class DeliverySchedulerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.app = Runtime()
+        self.app.search_sessions = {}
         self.app.store = Store(Path(self.directory.name) / 'index.sqlite3')
         self.app.store.create('job', 7, 'link')
         self.app.store.add_file('job', (1, 1), NS(chat_id=7, message_id=1), 'file', 'document')
@@ -179,6 +180,17 @@ class DeliverySchedulerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             release.set()
             await task
+
+    async def test_opening_a_folder_keeps_its_originating_catalog_page(self):
+        from bridge import Bridge
+        self.app.show_folder_card = AsyncMock()
+        self.app.dismiss_catalog = AsyncMock(return_value=True)
+        message = NS(message_id=88,text='📁 文件夹列表\n\n共 120 个文件夹（第 7/12 页）',reply_markup=None)
+        query = NS(data='bridge_open:job:1',answer=AsyncMock(),message=message)
+        update = NS(callback_query=query,effective_chat=NS(type='private',id=7),effective_user=NS(id=7))
+        with self.assertRaises(ApplicationHandlerStop):
+            await Bridge.catalog_callback(self.app,update,NS(bot=self.bot))
+        self.assertEqual(self.app.show_folder_card.await_args.kwargs['return_to'],'bridge_catalog:7')
 
 
 class DeliveryPacingTests(unittest.IsolatedAsyncioTestCase):

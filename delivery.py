@@ -10,6 +10,7 @@ from telegram.ext import ApplicationHandlerStop
 from catalog_ui import folder_details, favorite_button
 from menu_actions import menu_guard, retire_menu
 from delivery_pacing import DeliveryPacer
+from catalog_context import safe_return_target, return_label
 
 
 class DeliveryPaused(Exception):
@@ -77,7 +78,8 @@ class WholeDelivery:
         if job:
             keys.append([Button('📁 文件夹详情',callback_data=f"bridge_open:{job['id']}:1"),
                          favorite_button(job,self.store.is_favorite(row['owner'],job['id']))])
-        keys.append([Button('📁 文件夹列表',callback_data='bridge_catalog:1')])
+        target = safe_return_target(row.get('return_to'))
+        keys.append([Button('📁 ' + return_label(target),callback_data=target)])
         return Keyboard(keys)
 
     async def delivery_status(self,bot,row):
@@ -95,7 +97,7 @@ class WholeDelivery:
             text+='\n有内容暂时无法发送，可稍后继续或联系管理员。'
         await bot.send_message(row['owner'],text,reply_markup=self.delivery_keys(row))
 
-    async def queue_whole_folder(self,bot,uid,job,origin):
+    async def queue_whole_folder(self,bot,uid,job,origin,return_to='bridge_catalog:1'):
         if not self.can_view(job,uid):
             await bot.send_message(uid,'文件夹尚未就绪或已移除。')
             return
@@ -121,8 +123,8 @@ class WholeDelivery:
         plan=[{key:item.get(key) for key in fields} for item in display_order(self.store.files(job['id']))]
         progress=self.store.start_view(uid,job['id'])
         with self.store.db:
-            self.store.db.execute('INSERT INTO deliveries(id,owner,job,origin,state,plan) VALUES(?,?,?,?,?,?)',
-                                  (progress.id,uid,job['id'],origin,'queued',json.dumps(plan)))
+            self.store.db.execute('INSERT INTO deliveries(id,owner,job,origin,state,plan,return_to) VALUES(?,?,?,?,?,?,?)',
+                                  (progress.id,uid,job['id'],origin,'queued',json.dumps(plan),safe_return_target(return_to)))
         self.wake_deliveries()
         ahead=self.store.db.execute("SELECT count(*) FROM deliveries WHERE id<>? AND state IN ('queued','running','stopping')",(progress.id,)).fetchone()[0]
         if ahead >= self.delivery_concurrency():

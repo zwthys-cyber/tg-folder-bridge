@@ -66,6 +66,18 @@ class WholeFolder(unittest.IsolatedAsyncioTestCase):
         await self.app.execute_delivery(row);await self.enqueue()
         self.assertEqual(self.app.store.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],1)
 
+    async def test_completion_and_restart_keep_the_original_folder_list_page(self):
+        from catalog_context import origin_target
+        await self.app.queue_whole_folder(self.bot,7,self.app.store.get('job'),42,'bridge_catalog:7')
+        row=dict(self.app.store.db.execute('SELECT * FROM deliveries ORDER BY rowid DESC LIMIT 1').fetchone())
+        await self.app.execute_delivery(row)
+        keys=self.bot.send_message.await_args.kwargs['reply_markup']
+        self.assertEqual(keys.inline_keyboard[-1][0].callback_data,'bridge_catalog:7')
+        self.assertEqual(origin_target(NS(text='完成',reply_markup=keys)),'bridge_catalog:7')
+        self.app.store.db.close();self.app.store=Store(self.path)
+        saved=self.app.delivery(row['id'])
+        self.assertEqual(self.app.delivery_keys(saved).inline_keyboard[-1][0].callback_data,'bridge_catalog:7')
+
     async def test_stop_finishes_current_batch_then_continue_skips_confirmed_files(self):
         row=await self.enqueue()
         async def stop_during_group(**kwargs):

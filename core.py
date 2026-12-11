@@ -188,6 +188,9 @@ class Store:
         view_columns = {x['name'] for x in self.db.execute('PRAGMA table_info(view_sessions)')}
         if 'layout' not in view_columns:
             self.db.execute('ALTER TABLE view_sessions ADD COLUMN layout INTEGER DEFAULT 0')
+        delivery_columns = {x['name'] for x in self.db.execute('PRAGMA table_info(deliveries)')}
+        if 'return_to' not in delivery_columns:
+            self.db.execute("ALTER TABLE deliveries ADD COLUMN return_to TEXT DEFAULT 'bridge_catalog:1'")
         if 'caption' not in columns:
             self.db.execute("ALTER TABLE files ADD COLUMN caption TEXT DEFAULT ''")
         if 'preview_file_id' not in columns:
