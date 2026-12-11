@@ -48,3 +48,32 @@ async def image_cover(bot, items):
             raise ValueError('Cover source exceeds download budget')
         return await asyncio.to_thread(jpeg_cover, buffer.getvalue())
     return None
+
+
+async def image_covers(bot, items, cached=None, first_photo=None, limit=2):
+    """Return distinct source images in order, reusing this bot's photo cache."""
+    cached = cached or {}
+    result, seen = [], set()
+    for item in items:
+        suffix = Path(item.get('source_name') or '').suffix.lower()
+        if not (item.get('source_kind') == 'photo' or item['kind'] == 'photo'
+                or suffix in {'.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp'}):
+            continue
+        source = item['file_id']
+        if source in seen:
+            continue
+        seen.add(source)
+        try:
+            photo = cached.get(source)
+            if not photo and not cached and len(seen) == 1:
+                photo = first_photo
+            photo = photo or await image_cover(bot, [item])
+            if photo:
+                result.append((source, photo))
+        except Exception as error:
+            print('预览图暂不可用：' + type(error).__name__, flush=True)
+        if len(result) >= limit:
+            break
+    if not result and first_photo:
+        result.append((None, first_photo))
+    return result

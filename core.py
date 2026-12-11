@@ -183,6 +183,10 @@ class Store:
                 job TEXT,position INTEGER,name TEXT,size INTEGER,kind TEXT,
                 PRIMARY KEY(job,position)
             );
+            CREATE TABLE IF NOT EXISTS folder_cover_cache (
+                job TEXT,source_file_id TEXT,photo_id TEXT NOT NULL,
+                PRIMARY KEY(job,source_file_id)
+            );
         ''')
         columns = {x['name'] for x in self.db.execute('PRAGMA table_info(files)')}
         view_columns = {x['name'] for x in self.db.execute('PRAGMA table_info(view_sessions)')}
@@ -377,6 +381,18 @@ class Store:
     def set_cover(self, job, file_id):
         self.db.execute('UPDATE jobs SET cover_file_id=? WHERE id=?', (file_id, job))
         self.db.commit()
+
+    def cached_covers(self, job):
+        return {row['source_file_id']: row['photo_id'] for row in self.db.execute(
+            'SELECT source_file_id,photo_id FROM folder_cover_cache WHERE job=?', (job,))}
+
+    def cache_cover(self, job, source_file_id, photo_id, primary=False):
+        with self.db:
+            if source_file_id:
+                self.db.execute('INSERT OR REPLACE INTO folder_cover_cache VALUES(?,?,?)',
+                                (job, source_file_id, photo_id))
+            if primary:
+                self.db.execute('UPDATE jobs SET cover_file_id=? WHERE id=?', (photo_id, job))
 
     def register_catalog_panel(self, chat, list_message, stats_message=None):
         if not isinstance(list_message,int) or (stats_message is not None and not isinstance(stats_message,int)):
