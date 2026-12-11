@@ -3,10 +3,28 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 from PIL import Image
-from folder_cover import image_cover
+from folder_cover import image_cover, image_covers
 
 
 class Cover(unittest.IsolatedAsyncioTestCase):
+    async def test_two_source_images_are_preserved_in_order_with_existing_first_cover(self):
+        bot=NS(get_file=AsyncMock())
+        items=[dict(kind='video',file_id='video'),dict(kind='photo',file_id='first'),
+               dict(kind='photo',file_id='first'),dict(kind='photo',file_id='second'),
+               dict(kind='photo',file_id='third')]
+        self.assertEqual(await image_covers(bot,items,first_photo='legacy-first'),
+                         [('first','legacy-first'),('second','second')])
+        self.assertEqual(await image_covers(bot,items,{'first':'cached-first','second':'cached-second'}),
+                         [('first','cached-first'),('second','cached-second')])
+        bot.get_file.assert_not_awaited()
+
+    async def test_unavailable_preview_does_not_duplicate_the_only_available_image(self):
+        bot=NS(get_file=AsyncMock())
+        items=[dict(kind='document',source_kind='photo',file_id='oversized',file_size=21*1024**2),
+               dict(kind='photo',file_id='second')]
+        self.assertEqual(await image_covers(bot,items),[('second','second')])
+        bot.get_file.assert_not_awaited()
+
     async def test_first_photo_is_used_in_source_order_without_downloading(self):
         bot = NS(get_file=AsyncMock())
         items = [dict(kind='video',file_id='video'),dict(kind='photo',file_id='first'),dict(kind='photo',file_id='second')]
