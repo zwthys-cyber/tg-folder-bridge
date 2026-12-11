@@ -19,7 +19,7 @@ from download_pipeline import DownloadPipeline
 from previews import document_thumbnail, make_jpeg_preview
 from fast_upload import upload_file
 from catalog_ui import catalog_page, send_file_page, send_folder_card, favorite_button, resource_summary
-from folder_cover import image_covers
+from folder_cover import image_covers, image_sources, horizontal_image_cover
 import transfer_settings
 from transport_recovery import Cooldown, error_detail, rate_wait
 from adaptive_speed import AdaptiveSpeed
@@ -431,18 +431,32 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         return removed
 
     async def show_folder_card(self, bot, chat, job, items, return_to='bridge_catalog:1'):
-        covers = await image_covers(bot, items, self.store.cached_covers(job['id']),
-                                    first_photo=job.get('cover_file_id'))
-        if len(covers) > 1:
-            first = await bot.send_photo(chat_id=chat, photo=covers[0][1], parse_mode=None)
-            if getattr(first, 'photo', None):
-                self.store.cache_cover(job['id'], covers[0][0], first.photo[-1].file_id, primary=True)
-        photo = covers[-1][1] if covers else None
+        from itertools import islice
+        sources=list(islice(image_sources(items),2))
+        pair=tuple(item['file_id'] for item in sources) if len(sources)==2 else None
+        photo=self.store.cached_preview_pair(job['id'],*pair) if pair else None
+        covers=[]
+        if not photo:
+            covers=await image_covers(bot,items,self.store.cached_covers(job['id']),
+                                       first_photo=job.get('cover_file_id'))
+            if len(covers)>1:
+                try:
+                    photo=await horizontal_image_cover(bot,covers)
+                    pair=(covers[0][0],covers[1][0])
+                except Exception as error:
+                    print('横向预览暂不可用：'+type(error).__name__,flush=True)
+                    pair=None
+                    photo=covers[0][1]
+            else:
+                pair=None
+                photo=covers[0][1] if covers else None
         reply = await send_folder_card(bot, chat, job, items, photo,
                                        favorite=self.store.is_favorite(chat,job['id']), return_to=return_to)
         if photo and getattr(reply, 'photo', None):
-            self.store.cache_cover(job['id'], covers[-1][0], reply.photo[-1].file_id,
-                                   primary=len(covers) == 1)
+            if pair:
+                self.store.cache_preview_pair(job['id'],*pair,reply.photo[-1].file_id)
+            else:
+                self.store.cache_cover(job['id'],covers[0][0],reply.photo[-1].file_id,primary=True)
 
     async def stop(self, app):
         if self.notice_worker:

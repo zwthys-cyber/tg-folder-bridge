@@ -187,6 +187,9 @@ class Store:
                 job TEXT,source_file_id TEXT,photo_id TEXT NOT NULL,
                 PRIMARY KEY(job,source_file_id)
             );
+            CREATE TABLE IF NOT EXISTS folder_preview_pairs (
+                job TEXT PRIMARY KEY,source_first TEXT,source_second TEXT,photo_id TEXT NOT NULL
+            );
         ''')
         columns = {x['name'] for x in self.db.execute('PRAGMA table_info(files)')}
         view_columns = {x['name'] for x in self.db.execute('PRAGMA table_info(view_sessions)')}
@@ -393,6 +396,16 @@ class Store:
                                 (job, source_file_id, photo_id))
             if primary:
                 self.db.execute('UPDATE jobs SET cover_file_id=? WHERE id=?', (photo_id, job))
+
+    def cached_preview_pair(self, job, first, second):
+        row=self.db.execute('SELECT photo_id FROM folder_preview_pairs WHERE job=? AND source_first=? AND source_second=?',
+                            (job,first,second)).fetchone()
+        return row['photo_id'] if row else None
+
+    def cache_preview_pair(self, job, first, second, photo_id):
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO folder_preview_pairs VALUES(?,?,?,?)',
+                            (job,first,second,photo_id))
 
     def register_catalog_panel(self, chat, list_message, stats_message=None):
         if not isinstance(list_message,int) or (stats_message is not None and not isinstance(stats_message,int)):
