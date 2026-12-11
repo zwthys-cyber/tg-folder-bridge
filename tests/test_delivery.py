@@ -28,9 +28,10 @@ class WholeFolder(unittest.IsolatedAsyncioTestCase):
         for i,kind in enumerate(pattern):
             self.app.store.add_file('job',(1,i),NS(chat_id=7,message_id=i),str(i),kind,caption='')
         self.sleep=patch('delivery.asyncio.sleep',new_callable=AsyncMock);self.sleep.start()
+        self.budget=patch.object(self.app,'wait_delivery_budget',new_callable=AsyncMock);self.budget.start()
 
     async def asyncTearDown(self):
-        self.sleep.stop();self.app.store.db.close();self.tmp.cleanup()
+        self.budget.stop();self.sleep.stop();self.app.store.db.close();self.tmp.cleanup()
 
     async def enqueue(self,uid=7,origin=42):
         await self.app.queue_whole_folder(self.bot,uid,self.app.store.get('job'),origin)
@@ -64,6 +65,18 @@ class WholeFolder(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.store.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],1)
         await self.app.execute_delivery(row);await self.enqueue()
         self.assertEqual(self.app.store.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],1)
+
+    async def test_completion_and_restart_keep_the_original_folder_list_page(self):
+        from catalog_context import origin_target
+        await self.app.queue_whole_folder(self.bot,7,self.app.store.get('job'),42,'bridge_catalog:7')
+        row=dict(self.app.store.db.execute('SELECT * FROM deliveries ORDER BY rowid DESC LIMIT 1').fetchone())
+        await self.app.execute_delivery(row)
+        keys=self.bot.send_message.await_args.kwargs['reply_markup']
+        self.assertEqual(keys.inline_keyboard[-1][0].callback_data,'bridge_catalog:7')
+        self.assertEqual(origin_target(NS(text='完成',reply_markup=keys)),'bridge_catalog:7')
+        self.app.store.db.close();self.app.store=Store(self.path)
+        saved=self.app.delivery(row['id'])
+        self.assertEqual(self.app.delivery_keys(saved).inline_keyboard[-1][0].callback_data,'bridge_catalog:7')
 
     async def test_stop_finishes_current_batch_then_continue_skips_confirmed_files(self):
         row=await self.enqueue()

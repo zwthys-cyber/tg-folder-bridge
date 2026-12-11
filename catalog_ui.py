@@ -1,5 +1,6 @@
 """Telegram-native folder lists and file albums."""
 import re
+from catalog_context import safe_return_target, return_label
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument, InputMediaVideo
 
 
@@ -82,11 +83,12 @@ def favorite_button(job, saved=False):
         callback_data=f"{'bridge_unfav' if saved else 'bridge_fav'}:{job['id']}")
 
 
-async def send_folder_card(bot, chat, job, items, photo=None, favorite=False):
+async def send_folder_card(bot, chat, job, items, photo=None, favorite=False, return_to='bridge_catalog:1'):
+    return_to = safe_return_target(return_to)
     rows = [
         [InlineKeyboardButton('查看内容', callback_data=f"bridge_view:{job['id']}:1")],
         [favorite_button(job,favorite),InlineKeyboardButton('⭐ 我的收藏',callback_data='bridge_favorites:1')],
-        [InlineKeyboardButton('文件夹列表', callback_data='bridge_catalog:1')]]
+        [InlineKeyboardButton(return_label(return_to), callback_data=return_to)]]
     keyboard = InlineKeyboardMarkup(rows)
     text = folder_details(job, items, starting=False)
     if photo:

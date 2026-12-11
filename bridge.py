@@ -13,6 +13,7 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from telethon import TelegramClient, events, types
 from core import Store, folder_title, folder_metadata, source_entry, media_count, media_key, pagination_marker, parse_link
+from catalog_context import origin_target
 from media_spool import MediaSpool
 from download_pipeline import DownloadPipeline
 from previews import document_thumbnail, make_jpeg_preview
@@ -330,9 +331,13 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         try:
             parts = query.data.split(':')
             if parts[0]=='bridge_view' and len(parts)==3 and parts[2]=='1':
-                await query.answer()
-                accepted=await self.queue_whole_folder(context.bot,update.effective_user.id,
-                    self.store.get(parts[1]),query.message.message_id)
+                acknowledgement = asyncio.create_task(query.answer())
+                try:
+                    accepted=await self.queue_whole_folder(context.bot,update.effective_user.id,
+                        self.store.get(parts[1]),query.message.message_id,
+                        origin_target(query.message, update.effective_user.id, self.search_sessions))
+                finally:
+                    await acknowledgement
                 if accepted:await retire_menu(self,context.bot,update.effective_chat.id,query.message)
                 raise ApplicationHandlerStop
             if parts[0] in {'bridge_catalog','bridge_favorites'}:
@@ -389,7 +394,8 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 await query.answer()
                 items = self.store.files(job['id'])
                 if parts[0] == 'bridge_open' and page == 1:
-                    await self.show_folder_card(context.bot, update.effective_chat.id, job, items)
+                    await self.show_folder_card(context.bot, update.effective_chat.id, job, items,
+                        return_to=origin_target(query.message, update.effective_user.id, self.search_sessions))
                     deleted=await self.dismiss_catalog(context.bot,update.effective_chat.id,query.message)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message,clear=not deleted)
                 else:
@@ -424,7 +430,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
             self.store.forget_catalog_panel(chat,message_id)
         return removed
 
-    async def show_folder_card(self, bot, chat, job, items):
+    async def show_folder_card(self, bot, chat, job, items, return_to='bridge_catalog:1'):
         photo = job.get('cover_file_id')
         if not photo:
             try:
@@ -432,7 +438,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
             except Exception as exc:
                 print('文件夹封面暂不可用：' + type(exc).__name__, flush=True)
         reply = await send_folder_card(bot, chat, job, items, photo,
-                                       favorite=self.store.is_favorite(chat,job['id']))
+                                       favorite=self.store.is_favorite(chat,job['id']), return_to=return_to)
         if photo and getattr(reply, 'photo', None):
             self.store.set_cover(job['id'], reply.photo[-1].file_id)
 
