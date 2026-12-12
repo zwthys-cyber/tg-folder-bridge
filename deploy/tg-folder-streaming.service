@@ -1,0 +1,36 @@
+[Unit]
+Description=Prepare one Telegram streaming video at a time
+Wants=network-online.target
+After=network-online.target tg-folder-server.service
+StartLimitIntervalSec=3600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=tgbridge
+Group=tgbridge
+WorkingDirectory=/opt/tg-folder-bridge
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/tg-folder-bridge/.venv/bin/python /opt/tg-folder-bridge/streaming_worker.py
+Restart=on-failure
+RestartSec=120
+TimeoutStopSec=30
+KillMode=control-group
+UMask=0077
+Nice=15
+CPUQuota=80%
+CPUWeight=10
+IOWeight=10
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=128M
+TasksMax=48
+OOMPolicy=stop
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tg-folder-bridge
+
+[Install]
+WantedBy=multi-user.target

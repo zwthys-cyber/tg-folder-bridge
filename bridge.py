@@ -406,7 +406,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                         progress=self.store.start_view(update.effective_user.id,job['id'],details_sent=legacy_navigation)
                     await send_file_page(context.bot, update.effective_chat.id, job,
                                          items, page, self.send_stored,progress=progress,
-                                         favorite=self.store.is_favorite(update.effective_user.id,job['id']))
+                                         favorite=self.store.is_favorite(update.effective_user.id,job['id']),resolve=self.store.playable)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message)
         except (ValueError, IndexError):
             await query.answer('列表已更新，请重新发送 /start', show_alert=True)
@@ -431,6 +431,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         return removed
 
     async def show_folder_card(self, bot, chat, job, items, return_to='bridge_catalog:1'):
+        self.store.prioritize_streaming(items)
         from itertools import islice
         sources=list(islice(image_sources(items),2))
         pair=tuple(item['file_id'] for item in sources) if len(sources)==2 else None
@@ -546,7 +547,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
             else:
                 progress=self.store.start_view(update.effective_user.id,job['id'])
                 await send_file_page(context.bot, update.effective_chat.id, job, files, page, self.send_stored,
-                                     progress=progress,favorite=self.store.is_favorite(update.effective_user.id,job['id']))
+                                     progress=progress,favorite=self.store.is_favorite(update.effective_user.id,job['id']),resolve=self.store.playable)
             raise ApplicationHandlerStop
         await update.message.reply_text(
             f"任务：{job['id']}\n状态：{job['state']}\n"
@@ -799,6 +800,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         raise ApplicationHandlerStop
 
     async def send_stored(self, bot, chat_id, item, use_preview=True):
+        item = self.store.playable(item)
         # Use this bot's own file_id: retrieval survives deletion of the inbox message.
         if use_preview and item.get('preview_file_id'):
             markup = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -812,6 +814,8 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
             if kind not in {'photo', 'video', 'document', 'animation', 'audio', 'voice', 'video_note'}:
                 raise ValueError('Unsupported stored media type')
             kwargs = dict(chat_id=chat_id, **{kind: item['file_id']})
+            if kind == 'video' and item.get('supports_streaming'):
+                kwargs['supports_streaming'] = True
             if kind != 'video_note':
                 kwargs['caption'] = item.get('caption', '')[:1024]
                 kwargs['parse_mode'] = None

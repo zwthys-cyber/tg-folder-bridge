@@ -106,6 +106,8 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
+        from video_streaming import ensure_schema
+        ensure_schema(self.db)
         had_notices=self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_events'").fetchone()
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS capture_priorities (job TEXT PRIMARY KEY,touched REAL);
@@ -344,6 +346,15 @@ class Store:
                 WHERE a.job=f.job AND a.canonical_chat=f.source_chat
                   AND a.canonical_message=f.source_message), f.source_message))),
               f.source_chat, f.source_message''', (job,))]
+
+    def playable(self, item):
+        from video_streaming import playable
+        return playable(self.db, item)
+
+    def prioritize_streaming(self, items):
+        from video_streaming import seed
+        import time
+        seed(self.db, items, time.time())
 
     def set_source_entries(self, job, entries):
         self.db.executemany('INSERT OR REPLACE INTO source_entries VALUES(?,?,?,?,?,?,?)',

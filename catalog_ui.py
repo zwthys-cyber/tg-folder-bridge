@@ -130,7 +130,7 @@ def file_pages(items, compact=True):
     return groups or [[]]
 
 
-async def send_file_page(bot, chat, job, items, page, send_one, progress=None, favorite=False):
+async def send_file_page(bot, chat, job, items, page, send_one, progress=None, favorite=False, resolve=None):
     groups = file_pages(items,compact=progress.compact if progress is not None else True)
     pages = len(groups)
     page = max(1, min(page, pages))
@@ -139,7 +139,7 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
         await bot.send_message(chat, folder_details(job, items), parse_mode=None)
         if progress is not None:
             progress.record_details()
-    selected = groups[page-1]
+    selected = [resolve(item) if resolve else item for item in groups[page-1]]
     album = []
     media_types = {'document': InputMediaDocument, 'video': InputMediaVideo}
 
@@ -147,7 +147,8 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
         if len(album) >= 2:
             media_type = media_types[album[0]['kind']]
             await bot.send_media_group(chat_id=chat, media=[media_type(
-                media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None)
+                media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None,
+                **({'supports_streaming':True} if x.get('supports_streaming') else {}))
                 for x in album])
         elif album:
             if album[0]['kind'] == 'document':
