@@ -77,3 +77,59 @@ async def image_covers(bot, items, cached=None, first_photo=None, limit=2):
     if not result and first_photo:
         result.append((None, first_photo))
     return result
+
+
+def image_sources(items):
+    seen = set()
+    for item in items:
+        suffix = Path(item.get('source_name') or '').suffix.lower()
+        if (item.get('source_kind') == 'photo' or item['kind'] == 'photo'
+                or suffix in {'.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp'}):
+            if item['file_id'] not in seen:
+                seen.add(item['file_id'])
+                yield item
+
+
+def horizontal_cover(first, second):
+    from PIL import Image, ImageOps
+    images = []
+    for data in (first, second):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as source:
+                if source.width * source.height > 40_000_000:
+                    raise ValueError('Preview exceeds pixel budget')
+                image = ImageOps.exif_transpose(source).convert('RGB')
+                image.thumbnail((1600, 1600))
+                images.append(image)
+    gap = 8
+    ratios = [image.width / image.height for image in images]
+    height = max(1, min(*(image.height for image in images), int((2560-gap)/sum(ratios))))
+    widths = [max(1, round(ratio*height)) for ratio in ratios]
+    canvas = Image.new('RGB', (sum(widths)+gap, height), (18,18,18))
+    left = 0
+    for image, width in zip(images, widths):
+        canvas.paste(image.resize((width,height),Image.Resampling.LANCZOS), (left,0))
+        left += width + gap
+    canvas.thumbnail((2560,1600))
+    for quality in (88,82,74):
+        output=io.BytesIO();canvas.save(output,'JPEG',quality=quality,optimize=True)
+        if output.tell() <= 2*1024**2:
+            return output.getvalue()
+    raise ValueError('Combined preview exceeds byte budget')
+
+
+async def horizontal_image_cover(bot, covers):
+    async def data(photo):
+        if isinstance(photo, bytes):
+            return photo
+        remote = await bot.get_file(photo, read_timeout=60)
+        if remote.file_size is None or remote.file_size > 20*1024**2:
+            raise ValueError('Preview source exceeds byte budget')
+        output=io.BytesIO()
+        await remote.download_to_memory(output, read_timeout=60)
+        if output.tell() > 20*1024**2:
+            raise ValueError('Preview source exceeds byte budget')
+        return output.getvalue()
+    first,second=await asyncio.gather(*(data(photo) for _,photo in covers[:2]))
+    return await asyncio.to_thread(horizontal_cover,first,second)
