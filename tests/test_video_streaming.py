@@ -54,7 +54,7 @@ class StreamingWorker(unittest.IsolatedAsyncioTestCase):
             project=Path(directory);root=project/'data';root.mkdir()
             (project/'.env').write_text('DATA_DIR='+str(root)+'\nRELAY_USER_ID=7\nOWNER_IDS=7\n')
             worker=Worker(project)
-            seed(worker.db,[dict(file_id='original',kind='video',file_size=6)])
+            seed(worker.db,[dict(file_id='original',kind='document',source_name='clip.mp4',file_size=6)])
             row=dict(worker.db.execute('select * from streaming_videos').fetchone())
             bot=NS(send_document=AsyncMock(return_value=NS(message_id=101)),delete_message=AsyncMock())
             attribute=types.DocumentAttributeVideo(duration=1,w=32,h=24,supports_streaming=True)

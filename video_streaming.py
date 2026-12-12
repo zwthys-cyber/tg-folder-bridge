@@ -10,7 +10,8 @@ def ensure_schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS streaming_control (key TEXT PRIMARY KEY,value REAL NOT NULL)')
     db.execute('''CREATE TABLE IF NOT EXISTS streaming_videos (
         original_id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'queued',
-        size INTEGER NOT NULL, playable_id TEXT, width INTEGER, height INTEGER,
+        size INTEGER NOT NULL, original_kind TEXT NOT NULL DEFAULT 'document',
+        playable_id TEXT, width INTEGER, height INTEGER,
         duration REAL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL DEFAULT 0,
         priority REAL DEFAULT 0, stage_message INTEGER, upload_message INTEGER,
         error TEXT DEFAULT '', updated REAL DEFAULT 0)''')
@@ -25,8 +26,8 @@ def seed(db, items, priority=0):
     with db:
         for item in items:
             if candidate(item) and item.get('file_size'):
-                db.execute('INSERT OR IGNORE INTO streaming_videos(original_id,size,priority) VALUES(?,?,?)',
-                           (item['file_id'], item['file_size'], priority))
+                db.execute('INSERT OR IGNORE INTO streaming_videos(original_id,size,original_kind,priority) VALUES(?,?,?,?)',
+                           (item['file_id'], item['file_size'], item['kind'], priority))
                 if priority:
                     db.execute("UPDATE streaming_videos SET priority=? WHERE original_id=? AND state='queued'",
                                (priority, item['file_id']))

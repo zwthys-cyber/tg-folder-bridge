@@ -109,7 +109,9 @@ class Worker:
                 message = await client.get_messages(self.owner, ids=row['stage_message'])
             else:
                 self.update(original, state='staging')
-                reply = await bot.send_document(self.owner, original,
+                if row['original_kind'] not in {'video','document','animation'}:
+                    raise ValueError('UnsupportedVideoSourceType')
+                reply = await getattr(bot,'send_'+row['original_kind'])(self.owner, original,
                     caption='stream-source:'+digest, disable_notification=True, read_timeout=120)
                 row['stage_message'] = reply.message_id
                 self.update(original, state='working', stage_message=reply.message_id)
