@@ -988,7 +988,149 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 if not complete and job.get('source_announced') and job.get('audit_total') == 0:
                     detail = '来源已回复开始发送，但等待并核对聊天历史后仍无媒体，已暂缓自动补收。'
                 if not complete and job.get('download_limited'):
-                    detail = (f"{job['download_limited']} 个来源文件暂…2617 tokens truncated…l_text = f'{total / 1024**2:.1f} MiB' if total else '未知'
+                    detail = (f"{job['download_limited']} 个来源文件暂时无法完整下载；"
+                              f"已保存 {n}/{job['expected']}，缺件保留等待来源恢复，本轮继续后续文件夹。")
+                if job.get('preview_warnings'):
+                    detail += ' 部分 HEIC 预览未生成，原文件已保留。'
+                if job.get('resume_lookup_warnings'):
+                    detail += ' 部分旧媒体标识无法恢复，可能有重新上传的文件。'
+                if job.get('audit_unmatched'):
+                    detail += ' 部分来源无法匹配已有索引，未重新上传；需要检查来源变化。'
+                if job.get('callback_timeout') and not complete:
+                    detail += ' 源机器人未确认某次翻组点击，可稍后续传重试。'
+                self.store.update(job_id, 'complete' if complete else 'needs_review', job['expected'], detail)
+                if complete:
+                    self.store.finish_audit(job_id)
+                    with self.store.db:
+                        self.store.db.execute('UPDATE retry_schedule SET next_at=0 WHERE job=?',(job_id,))
+                else:
+                    retry_wait = self.schedule_incomplete(job)
+                    if retry_wait:
+                        detail += (f' 已处理 {n}/{job["expected"]}；约 {retry_wait} 秒后自动排队补收，'
+                                   '已保存文件会跳过。')
+                    self.store.update(job_id, 'needs_review', job['expected'], detail)
+            except asyncio.CancelledError:
+                self.store.update(job_id, 'interrupted', job['expected'])
+                raise
+            except Exception as exc:
+                # Do not log links, session secrets, or raw Telegram response contents.
+                explanations = {
+                    'InsufficientDiskError': '磁盘剩余空间不足，已停止并清理临时文件。',
+                    'MediaTooLargeError': '单文件超过配置上限，已停止并清理临时文件。',
+                    'IncompleteMediaError': '媒体下载不完整，已清理临时文件。',
+                    'DownloadCoverageError': '下载分块不完整，已停止并清理临时文件。',
+                    'CdnIntegrityError': 'CDN 内容未通过完整性校验，未写入文件夹，请检查诊断记录。',
+                    'ChatForwardsRestrictedError': '源内容禁止转发；如需下载重传，请启用 download_upload 模式。',
+                }
+                name = type(exc).__name__
+                detail = error_detail(exc, job.get('phase', ''))
+                if job.get('menu_recovery_failed'):
+                    detail += '；来源目录恢复取件失败，已暂缓此任务。'
+                    if job.get('menu_recovery_reason'):
+                        detail += ' ' + job['menu_recovery_reason']
+                if job.get('history_timeout'):
+                    detail += '；来源历史核对超过30秒，已暂缓此任务并释放队列。'
+                if isinstance(exc, LocalBotUploadRejected):
+                    detail += f'；{exc.method}：{exc.reason}'
+                if name in explanations:
+                    detail += '：' + explanations[name]
+                if self.cooldown.remaining():
+                    detail += f'；连接冷却还剩约 {self.cooldown.remaining():.0f} 秒，续传会等待冷却。'
+                self.store.update(job_id, 'partial' if self.store.files(job_id) else 'failed',
+                                  job['expected'], detail)
+                retry_wait = self.schedule_retry(job_id, exc)
+                if retry_wait:
+                    self.store.update(job_id, 'partial' if self.store.files(job_id) else 'failed',
+                                      job['expected'], detail + f'；约 {retry_wait} 秒后自动排队重试。')
+            finally:
+                self.pending = None
+                self.active = None
+                self.jobs.task_done()
+            with contextlib.suppress(Exception):
+                status = self.store.get(job_id)
+                await self.app.bot.send_message(row['owner'],
+                    f"任务 {job_id}：{status['state']}\n{status['detail']}\n/folder {job_id}")
+
+    def worker_limit(self, direction):
+        ceiling = self.download_workers if direction == '下载' else self.upload_workers
+        return min(ceiling, self.tuners[direction].current) if self.automatic_speed else ceiling
+
+    @contextlib.asynccontextmanager
+    async def staged_download(self, message, job):
+        async with contextlib.AsyncExitStack() as stack:
+            for attempt in range(2):
+                pipeline = job.get('download_pipeline')
+                if pipeline and pipeline.contains(message):
+                    stage = pipeline.stage(message,
+                        lambda stats: job.__setitem__('download_stats', stats), self.progress(job, '下载'))
+                else:
+                    limit = job.get('download_recovery_workers', self.download_workers)
+                    stage = self.spool.stage(self.client, message, progress=self.progress(job, '下载'),
+                        workers=limit, stats=job['download_stats'],
+                        worker_limit=lambda: min(limit, self.worker_limit('下载')), checkpoint_scope=job['id'],
+                        cdn=bool(attempt and getattr(message, 'document', None)))
+                try:
+                    path = await stack.enter_async_context(stage)
+                    break
+                except BaseException as exc:
+                    self.store.record_transfer(job['id'], '下载', job['download_stats'], error_detail(exc, '下载'))
+                    if attempt == 1 or type(exc).__name__ not in {'FloodWaitError', 'FloodPremiumWaitError'}:
+                        raise
+                    if pipeline:
+                        await pipeline.close()
+                        job['paused_download_pipeline'] = job.pop('download_pipeline')
+                    job['download_recovery_workers'] = 1
+                    self.cooldown.defer(max(rate_wait(exc, attempt), 10 * 2**attempt), error_detail(exc, '下载'))
+                    await self.await_cooldown(job)
+                    # Refresh a stale reference only from this exact source
+                    # position, and never substitute different media in place.
+                    if getattr(message, 'document', None) is not None:
+                        try:
+                            refreshed = await asyncio.wait_for(self.client.get_messages(
+                                message.chat_id, ids=message.id), timeout=15)
+                        except Exception as refresh_error:
+                            wait = rate_wait(refresh_error, 0)
+                            if wait is not None:
+                                self.cooldown.defer(wait, error_detail(refresh_error, '刷新来源'))
+                                raise refresh_error from exc
+                        else:
+                            if (refreshed and media_key(refreshed) == media_key(message)
+                                    and refreshed.chat_id == message.chat_id and refreshed.id == message.id):
+                                message = refreshed
+                    self.store.update(job['id'], 'running', job['expected'], '限流等待结束，单路续传当前文件。')
+                    job['download_stats'] = {}
+            phase = '复用已下载' if job['download_stats'].get('transport') == 'disk_checkpoint' else '下载'
+            self.store.record_transfer(job['id'], phase, job['download_stats'])
+            yield path
+            if phase == '下载' and 'download_recovery_workers' in job:
+                limit = job['download_recovery_workers'] * 2
+                if limit >= self.worker_limit('下载'):
+                    job.pop('download_recovery_workers')
+                    pipeline = job.pop('paused_download_pipeline', None)
+                    if pipeline is not None:
+                        job['download_pipeline'] = pipeline
+                else:
+                    job['download_recovery_workers'] = limit
+
+    def progress(self, job, label):
+        started = time.monotonic()
+        last_update = -float('inf')
+
+        def callback(current, total):
+            nonlocal last_update
+            direction = '下载' if label == '下载' else '上传'
+            metrics = job.get('download_stats' if direction == '下载' else 'upload_stats', {})
+            if (self.automatic_speed and metrics.get('parts') and not metrics.get('pipeline')
+                    and not metrics.get('route_probing')):
+                self.tuners[direction].observe(current, total, metrics['parts'])
+            now = time.monotonic()
+            if now - last_update < 3 and (not total or current < total):
+                return
+            last_update = now
+            elapsed = max(now - started, metrics.get('seconds', 0), 0.01)
+            resumed = metrics.get('resumed_bytes', 0)
+            rate = max(0, current - resumed) / elapsed
+            total_text = f'{total / 1024**2:.1f} MiB' if total else '未知'
             percent = f'{current / total:.1%}' if total else ''
             eta = f'{max(0, total-current) / rate / 60:.1f} 分钟' if total and rate > 0 else '估算中'
             detail = (f'{label}：{current / 1024**2:.1f} / {total_text} {percent}\n'
