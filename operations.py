@@ -62,6 +62,12 @@ class Operations:
                  f'磁盘可用：{disk.free/1024**3:.1f} / {disk.total/1024**3:.1f} GiB',
                  f'并发上限：下载 {self.download_workers}，上传 {self.upload_workers}']
         active = self.active
+        from video_streaming import status as streaming_status
+        streaming = streaming_status(self.store.db)
+        if streaming:
+            lines.append(f"在线播放：已就绪 {streaming.get('ready',0)} / {sum(streaming.values())}，"
+                         f"处理中 {sum(streaming.get(x,0) for x in ('working','staging','uploading'))}，"
+                         f"待检查 {streaming.get('review',0)+streaming.get('failed',0)}")
         if states.get('cancelled',0):
             lines.append(f"已停止补收：{states['cancelled']} 个任务（已保存文件保留）")
         if active:
