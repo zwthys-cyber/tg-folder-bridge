@@ -68,3 +68,30 @@ class TwoPreviewCardTests(unittest.IsolatedAsyncioTestCase):
             await Bridge.show_folder_card(NS(store=store),bot,7,store.get('job'),[dict(kind='video',file_id='video')])
             bot.send_photo.assert_not_awaited();bot.send_message.assert_awaited_once()
             store.db.close()
+
+    async def test_cold_controls_before_render_and_retired_card_stays_closed(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory)/'index.sqlite3')
+            store.create('job',7,'link')
+            store.update('job','complete',2)
+            tasks=[]
+            runtime=Bridge.__new__(Bridge)
+            runtime.store=store
+            runtime.app=NS(create_task=tasks.append)
+            runtime.can_view=lambda *args:True
+            bot=NS(send_message=AsyncMock(side_effect=lambda **kw:NS(message_id=42,reply_markup=kw['reply_markup'])),
+                   edit_message_media=AsyncMock(return_value=NS(photo=[NS(file_id='cached')])))
+            items=[dict(kind='photo',file_id=x) for x in ('one','two')]
+            with patch('bridge.horizontal_image_cover',new_callable=AsyncMock,return_value=b'preview') as render:
+                await runtime.show_folder_card(bot,7,store.get('job'),items,'bridge_catalog:8')
+                bot.send_message.assert_awaited_once()
+                render.assert_not_awaited()
+                await tasks.pop()
+                self.assertEqual(store.cached_preview_pair('job','one','two'),'cached')
+                keys=bot.edit_message_media.await_args.kwargs['reply_markup']
+                self.assertEqual(keys.inline_keyboard[-1][0].callback_data,'bridge_catalog:8')
+                store.db.execute('INSERT INTO retired_menus VALUES(7,42)')
+                await runtime.finish_preview(bot,7,store.get('job'),items,('one','two'),NS(message_id=42))
+                bot.edit_message_media.assert_awaited_once()
+            store.db.close()
