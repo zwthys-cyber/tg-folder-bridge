@@ -342,18 +342,17 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 raise ApplicationHandlerStop
             if parts[0] in {'bridge_catalog','bridge_favorites'}:
                 page = int(parts[1])
-                await query.answer()
                 favorites = parts[0] == 'bridge_favorites'
                 rows = self.favorite_rows(update.effective_user.id) if favorites else self.store.catalog()
                 text, markup = catalog_page(rows, page, parts[0], favorites=favorites)
                 old_text=getattr(query.message,'text',None) or ''
                 if getattr(query.message, 'photo', None) or not old_text.startswith(('📁 文件夹列表','⭐ 我的收藏','搜索：')):
-                    listing=await context.bot.send_message(update.effective_chat.id, text, reply_markup=markup)
+                    _,listing=await asyncio.gather(query.answer(),context.bot.send_message(update.effective_chat.id, text, reply_markup=markup))
                     if not favorites:
                         self.store.register_catalog_panel(update.effective_chat.id,listing.message_id)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message)
                 else:
-                    await query.edit_message_text(text, reply_markup=markup)
+                    await asyncio.gather(query.answer(),query.edit_message_text(text, reply_markup=markup))
             elif parts[0] == 'bridge_search':
                 session = self.search_sessions.get(parts[1])
                 if not session or session[0] != update.effective_user.id:
@@ -391,14 +390,15 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                     await query.answer('文件夹尚未就绪或已移除', show_alert=True)
                     raise ApplicationHandlerStop
                 page = max(1, int(parts[2]))
-                await query.answer()
                 items = self.store.files(job['id'])
                 if parts[0] == 'bridge_open' and page == 1:
-                    await self.show_folder_card(context.bot, update.effective_chat.id, job, items,
-                        return_to=origin_target(query.message, update.effective_user.id, self.search_sessions))
+                    await asyncio.gather(query.answer(), self.show_folder_card(
+                        context.bot, update.effective_chat.id, job, items,
+                        return_to=origin_target(query.message, update.effective_user.id, self.search_sessions)))
                     deleted=await self.dismiss_catalog(context.bot,update.effective_chat.id,query.message)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message,clear=not deleted)
                 else:
+                    await query.answer()
                     if progress is None:
                         old_text=getattr(query.message,'text',None) or ''
                         legacy_navigation=(parts[0]=='bridge_view' and
@@ -435,6 +435,11 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         sources=list(islice(image_sources(items),2))
         pair=tuple(item['file_id'] for item in sources) if len(sources)==2 else None
         photo=self.store.cached_preview_pair(job['id'],*pair) if pair else None
+        if pair and not photo and getattr(self,'app',None) is not None:
+            card=await send_folder_card(bot,chat,job,items,
+                favorite=self.store.is_favorite(chat,job['id']),return_to=return_to)
+            self.app.create_task(self.finish_preview(bot,chat,job,items,pair,card))
+            return
         covers=[]
         if not photo:
             covers=await image_covers(bot,items,self.store.cached_covers(job['id']),
@@ -457,6 +462,45 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 self.store.cache_preview_pair(job['id'],*pair,reply.photo[-1].file_id)
             else:
                 self.store.cache_cover(job['id'],covers[0][0],reply.photo[-1].file_id,primary=True)
+
+    async def finish_preview(self,bot,chat,job,items,pair,card):
+        from telegram import InputMediaPhoto, InlineKeyboardMarkup
+        from catalog_ui import folder_details
+        if not hasattr(self,'_preview_slots'):
+            self._preview_slots=asyncio.Semaphore(1)
+        def retired():
+            return self.store.db.execute(
+                'SELECT 1 FROM retired_menus WHERE chat=? AND message=?',
+                (chat,card.message_id)).fetchone()
+        try:
+            async with self._preview_slots:
+                if retired():
+                    return
+                photo=self.store.cached_preview_pair(job['id'],*pair)
+                if not photo:
+                    covers=await image_covers(bot,items,self.store.cached_covers(job['id']),
+                                              first_photo=job.get('cover_file_id'))
+                    if not covers:
+                        return
+                    if len(covers)==2:
+                        photo=await horizontal_image_cover(bot,covers)
+                        pair=tuple(source for source,_ in covers)
+                    else:
+                        photo=covers[0][1]
+                        pair=None
+                if retired() or not self.can_view(self.store.get(job['id']),chat):
+                    return
+                rows=[list(row) for row in card.reply_markup.inline_keyboard]
+                rows[1][0]=favorite_button(job,self.store.is_favorite(chat,job['id']))
+                reply=await bot.edit_message_media(chat_id=chat,message_id=card.message_id,
+                    media=InputMediaPhoto(photo,caption=folder_details(job,items,starting=False),parse_mode=None),
+                    reply_markup=InlineKeyboardMarkup(rows))
+                if pair and getattr(reply,'photo',None):
+                    self.store.cache_preview_pair(job['id'],*pair,reply.photo[-1].file_id)
+                if retired():
+                    await bot.edit_message_reply_markup(chat_id=chat,message_id=card.message_id,reply_markup=None)
+        except Exception as exc:
+            print('后台预览未完成：'+type(exc).__name__,flush=True)
 
     async def stop(self, app):
         if self.notice_worker:
