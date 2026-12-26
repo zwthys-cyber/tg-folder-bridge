@@ -89,23 +89,20 @@ class PersonalCatalog:
 
     def panel_text(self,uid,prefix='bridge_catalog',page=1):
         rows=self.personal_rows(uid,prefix)
-        fav,done,seen=marks(self.store,uid)
         mode=''
         if prefix.startswith('bridge_list:'):
             token=prefix.split(':')[1]
             mode=token if token in MODES else self._lists[token][1]
+        seen=marks(self.store,uid)[2] if mode=="recent" else {}
         page=max(1,min(page,(len(rows)+9)//10))
         for i in range((page-1)*10,min(page*10,len(rows))):
             r=rows[i];k=r['id']
-            stamp=r.get('source_created_at') or ''
-            recent=stamp[:10]==datetime.now().date().isoformat()
-            icon='⭐' if k in fav else '✅' if k in done else '👁' if k in seen else '🆕' if recent else '📁'
             extra=''
             if mode=='recent' and k in seen:
                 extra=datetime.fromtimestamp(seen[k]).strftime(' · %m/%d %H:%M')
             elif mode=='size':
                 extra=f" · {sizes(self.store).get(k,0)/1024**3:.2f} GB"
-            rows[i]=dict(r,icon=icon,extra=extra)
+            rows[i]=dict(r,extra=extra)
         text,keyboard=catalog_page(rows,page,prefix,prefix=='bridge_favorites',ordered=True)
         lines=text.splitlines()
         if prefix=='bridge_catalog':
@@ -121,10 +118,8 @@ class PersonalCatalog:
             buttons.append([B('📍 1/1 跳转',callback_data='bridge_jump:'+prefix)])
         buttons.append([B('🔍 搜索',callback_data='hub:search'),B('⭐ 收藏',callback_data='bridge_favorites:1'),
                         B('🕘 最近',callback_data='hub:recent')])
-        tools=[B('排序与筛选',callback_data='hub:sort')]
         if prefix!='bridge_catalog' or page>1:
-            tools.append(B('📁 全部',callback_data='bridge_catalog:1'))
-        buttons.append(tools)
+            buttons.append([B('📁 全部',callback_data='bridge_catalog:1')])
         if mode=='recent':
             buttons.append([B('清空最近浏览',callback_data='hub:confirm')])
         return '\n'.join(lines),K(buttons)
@@ -147,14 +142,10 @@ class PersonalCatalog:
         if action=='search':
             await q.answer('直接发送编号或关键词，例如 1095。',show_alert=True)
             raise ApplicationHandlerStop
-        if action in ('sort','confirm'):
-            if action=='sort':
-                opts=[B('编号降序',callback_data='bridge_catalog:1')]+[B(v,callback_data='hub:'+k) for k,v in MODES.items() if k!='recent']
-                keys=[opts[i:i+2] for i in range(0,len(opts),2)]
-            else:
-                keys=[[B('确认清空',callback_data='hub:clear'),B('取消',callback_data='hub:recent')]]
+        if action=='confirm':
+            keys=[[B('确认清空',callback_data='hub:clear'),B('取消',callback_data='hub:recent')]]
             await q.answer()
-            await context.bot.send_message(uid,'选择排序或筛选方式' if action=='sort' else '清空你的浏览记录？未浏览标记也会重置。',reply_markup=K(keys))
+            await context.bot.send_message(uid,'清空你的浏览记录？',reply_markup=K(keys))
             raise ApplicationHandlerStop
         if action=='clear':
             with self.store.db:self.store.db.execute('DELETE FROM folder_visits WHERE owner=?',(uid,))
@@ -163,7 +154,7 @@ class PersonalCatalog:
         try:
             if q.data.startswith('bridge_list:'):
                 prefix,raw=q.data.rsplit(':',1);page=int(raw)
-            elif action in MODES:
+            elif action=='recent':
                 prefix=self.new_list(uid,action);page=1
             else:raise ValueError()
             text,keys=self.panel_text(uid,prefix,page)

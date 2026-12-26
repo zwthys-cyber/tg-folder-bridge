@@ -29,7 +29,7 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
         title = row['title'] or ('文件夹 ' + row['id'][:8])
         pending = (f"可用，{row['partial_notice']}" if row.get('partial_notice') else '，内容核验中' if row.get('audit_public') else
                    '，导入未完成' if row.get('state', 'complete') != 'complete' else '')
-        body.append(f"{i}. {row.get('icon','📁')} {title}（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
+        body.append(f"{i}. {title}（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
     for offset in range(0, len(selected), 5):
         buttons.append([InlineKeyboardButton(str(offset + i + 1),
                         callback_data=f"bridge_open:{row['id']}:1")
@@ -70,9 +70,9 @@ def folder_details(job, items, starting=True):
     if not starting:
         updated=job.get('source_updated_at') or job.get('source_created_at')
         date=f'\n📅 {updated}' if updated else ''
-        return (f"📁 {title}\n{availability}\n🖼 图片数：{counts['photo']} 张  ·  🎬 视频数：{counts['video']} 个\n"
+        return (f"{title}\n{availability}\n🖼 图片数：{counts['photo']} 张  ·  🎬 视频数：{counts['video']} 个\n"
                 f"📦 共 {len(items)} 个文件  ·  {total}{date}")
-    return (f'📁 {title}\n\n{availability}📖 内容统计：\n'
+    return (f'{title}\n\n{availability}📖 内容统计：\n'
             f'　• 消息数：{len(items)+1} 条\n'
             f'　• 图片数：{counts["photo"]} 张\n'
             f'　• 视频数：{counts["video"]} 个\n'
@@ -185,7 +185,7 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
         [InlineKeyboardButton('📁 文件夹详情',callback_data=f"bridge_open:{job['id']}:1"),favorite_button(job,favorite)],
         [InlineKeyboardButton('⭐ 我的收藏',callback_data='bridge_favorites:1'),
          InlineKeyboardButton('📁 文件夹列表',callback_data='bridge_catalog:1')]]
-    text = f'📁 {title}\n共 {len(items)} 个文件（第 {page}/{pages} 组）'
+    text = f'{title}\n共 {len(items)} 个文件（第 {page}/{pages} 组）'
     if progress is not None:
         received = progress.received_count(items)
         if received == len(items):
