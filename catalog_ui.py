@@ -31,7 +31,7 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
         title = row['title'] or ('文件夹 ' + row['id'][:8])
         pending = (f"可用，{row['partial_notice']}" if row.get('partial_notice') else '，内容核验中' if row.get('audit_public') else
                    '，导入未完成' if row.get('state', 'complete') != 'complete' else '')
-        body.append(f"{i}. {title}　（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
+        body.append(f"{i}. {title}（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
     for offset in range(0, len(selected), 5):
         buttons.append([InlineKeyboardButton(str(offset + i + 1),
                         callback_data=f"bridge_open:{row['id']}:1")
