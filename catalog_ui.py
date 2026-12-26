@@ -24,6 +24,8 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
     selected = rows[start:start + 10]
     heading = '⭐ 我的收藏' if favorites else '📁 文件夹列表'
     body = [f'{heading}\n\n共 {len(rows)} 个文件夹（第 {page}/{pages} 页）']
+    if ordered and selected:
+        body.append('')
     buttons = []
     for i, row in enumerate(selected, 1):
         title = row['title'] or ('文件夹 ' + row['id'][:8])
