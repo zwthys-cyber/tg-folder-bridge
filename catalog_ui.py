@@ -72,8 +72,8 @@ def folder_details(job, items, starting=True):
     if not starting:
         updated=job.get('source_updated_at') or job.get('source_created_at')
         date=f'\n📅 {updated}' if updated else ''
-        return (f"{title}\n{availability}\n🖼 图片数：{counts['photo']} 张  ·  🎬 视频数：{counts['video']} 个\n"
-                f"📦 共 {len(items)} 个文件  ·  {total}{date}")
+        return (f"{title}\n{availability}\n📦 共 {len(items)} 个文件  ·  {total}\n"
+                f"🖼 图片数：{counts['photo']} 张  ·  🎬 视频数：{counts['video']} 个{date}")
     return (f'{title}\n\n{availability}📖 内容统计：\n'
             f'　• 消息数：{len(items)+1} 条\n'
             f'　• 图片数：{counts["photo"]} 张\n'
