@@ -89,23 +89,20 @@ class PersonalCatalog:
 
     def panel_text(self,uid,prefix='bridge_catalog',page=1):
         rows=self.personal_rows(uid,prefix)
-        fav,done,seen=marks(self.store,uid)
         mode=''
         if prefix.startswith('bridge_list:'):
             token=prefix.split(':')[1]
             mode=token if token in MODES else self._lists[token][1]
+        seen=marks(self.store,uid)[2] if mode=="recent" else {}
         page=max(1,min(page,(len(rows)+9)//10))
         for i in range((page-1)*10,min(page*10,len(rows))):
             r=rows[i];k=r['id']
-            stamp=r.get('source_created_at') or ''
-            recent=stamp[:10]==datetime.now().date().isoformat()
-            icon='⭐' if k in fav else '✅' if k in done else '👁' if k in seen else '🆕' if recent else '📁'
             extra=''
             if mode=='recent' and k in seen:
                 extra=datetime.fromtimestamp(seen[k]).strftime(' · %m/%d %H:%M')
             elif mode=='size':
                 extra=f" · {sizes(self.store).get(k,0)/1024**3:.2f} GB"
-            rows[i]=dict(r,icon=icon,extra=extra)
+            rows[i]=dict(r,extra=extra)
         text,keyboard=catalog_page(rows,page,prefix,prefix=='bridge_favorites',ordered=True)
         lines=text.splitlines()
         if prefix=='bridge_catalog':
@@ -148,7 +145,7 @@ class PersonalCatalog:
         if action=='confirm':
             keys=[[B('确认清空',callback_data='hub:clear'),B('取消',callback_data='hub:recent')]]
             await q.answer()
-            await context.bot.send_message(uid,'清空你的浏览记录？未浏览标记也会重置。',reply_markup=K(keys))
+            await context.bot.send_message(uid,'清空你的浏览记录？',reply_markup=K(keys))
             raise ApplicationHandlerStop
         if action=='clear':
             with self.store.db:self.store.db.execute('DELETE FROM folder_visits WHERE owner=?',(uid,))

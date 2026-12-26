@@ -43,14 +43,14 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('GB',self.app.panel_text(7,self.app.new_list(7,'size'))[0])
         self.assertTrue(all(len(b.callback_data.encode())<=64 for line in keys.inline_keyboard for b in line))
 
-    def test_complete_and_favorite_marks_are_private(self):
+    def test_clean_titles_for_all_users(self):
         self.store.favorite(7,'53',True)
         with self.store.db:
             self.store.db.execute("INSERT INTO deliveries(id,owner,job,state) VALUES('x',7,'52','complete')")
         a=self.app.panel_text(7)[0]
         b=self.app.panel_text(8)[0]
-        self.assertIn('⭐ 目录53',a)
-        self.assertIn('✅ 目录52',a)
+        self.assertIn('1. 目录53（',a)
+        self.assertIn('2. 目录52（',a)
         self.assertNotIn('✅ 目录52',b)
         remaining=self.app.personal_rows(7,self.app.new_list(7,'missing'))
         self.assertNotIn('52',[r['id'] for r in remaining])

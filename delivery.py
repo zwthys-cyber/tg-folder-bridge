@@ -94,7 +94,7 @@ class WholeDelivery:
         state={'queued':'已排队','running':'正在连续发送','stopping':'当前一批结束后停止',
                'paused':'已停止发送','uncertain':'上一批发送结果未确认','complete':'内容已发送完成'}.get(row['state'],row['state'])
         job=self.store.get(row['job']) or {}
-        text=f"📁 {job.get('title') or row['job']}\n{state}\n已确认发送 {received} / {len(plan)} 个文件"
+        text=f"{job.get('title') or row['job']}\n{state}\n已确认发送 {received} / {len(plan)} 个文件"
         if row['state']=='uncertain':
             pending=json.loads(row['pending']) if row['pending'] else {}
             count=len(pending.get('items',[]))
@@ -220,7 +220,7 @@ class WholeDelivery:
         percent=count*100//max(1,len(plan))
         bar='▰'*(percent//10)+'▱'*(10-percent//10)
         label='✅ 已发送' if final and count==len(plan) else '⏸ 已暂停' if final else '正在发送'
-        text=f"📁 {job.get('title') or job['id']}\n{bar}  {percent}%\n{label} {count} / {len(plan)} · 剩余 {len(plan)-count}"
+        text=f"{job.get('title') or job['id']}\n{bar}  {percent}%\n{label} {count} / {len(plan)} · 剩余 {len(plan)-count}"
         keys=None if final else Keyboard([[Button('⏸ 暂停发送',callback_data=f"bridge_delivery:{row['id']}:stop")]])
         try:
             await bot.edit_message_text(chat_id=row['owner'],message_id=mid,text=text,reply_markup=keys)
