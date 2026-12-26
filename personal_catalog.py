@@ -115,11 +115,16 @@ class PersonalCatalog:
             lines[0]+=' · '+MODES[mode]
             if not rows:lines[-1]='暂无符合条件的文件夹'
         buttons=[list(line) for line in keyboard.inline_keyboard]
-        if not any(b.callback_data.startswith('bridge_jump:') for line in buttons for b in line):
+        if prefix=='bridge_favorites':
+            buttons.pop()
+        if mode and not any(b.callback_data.startswith('bridge_jump:') for line in buttons for b in line):
             buttons.append([B('📍 1/1 跳转',callback_data='bridge_jump:'+prefix)])
         buttons.append([B('🔍 搜索',callback_data='hub:search'),B('⭐ 收藏',callback_data='bridge_favorites:1'),
                         B('🕘 最近',callback_data='hub:recent')])
-        buttons.append([B('排序与筛选',callback_data='hub:sort'),B('📁 全部',callback_data='bridge_catalog:1')])
+        tools=[B('排序与筛选',callback_data='hub:sort')]
+        if prefix!='bridge_catalog' or page>1:
+            tools.append(B('📁 全部',callback_data='bridge_catalog:1'))
+        buttons.append(tools)
         if mode=='recent':
             buttons.append([B('清空最近浏览',callback_data='hub:confirm')])
         return '\n'.join(lines),K(buttons)

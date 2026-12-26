@@ -301,8 +301,7 @@ class Bridge(PersonalCatalog, Operations, BrowseNavigation, WholeDelivery, Notif
 
     async def favorites_command(self, update, context):
         if update.effective_chat.type == 'private':
-            text,markup=catalog_page(self.favorite_rows(update.effective_user.id),
-                page_callback_prefix='bridge_favorites',favorites=True)
+            text,markup=self.panel_text(update.effective_user.id,'bridge_favorites')
             await context.bot.send_message(update.effective_chat.id,text,reply_markup=markup)
         raise ApplicationHandlerStop
 

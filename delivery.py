@@ -74,7 +74,7 @@ class WholeDelivery:
         if row['state'] in ('queued','running'):
             keys.append([Button('⏸ 暂停发送',callback_data=f'bridge_delivery:{sid}:stop')])
         if row['state']=='paused':
-            keys.append([Button('重试发送',callback_data=f'bridge_delivery:{sid}:resume')])
+            keys.append([Button('▶️ 继续发送',callback_data=f'bridge_delivery:{sid}:resume')])
         elif row['state']=='uncertain':
             keys += [[Button('确认上一批已收到',callback_data=f'bridge_delivery:{sid}:received')],
                      [Button('确认未收到，重发上一批',callback_data=f'bridge_delivery:{sid}:retry')]]
@@ -245,7 +245,7 @@ class WholeDelivery:
                 pending={'kind':'detail'}
                 async def send_detail():
                     keys=Keyboard([[Button('⏸ 暂停发送',callback_data=f'bridge_delivery:{sid}:stop')]])
-                    result=await bot.send_message(uid,folder_details(job,plan),reply_markup=keys)
+                    result=await bot.send_message(uid,folder_details(job,plan)+f'\n▱▱▱▱▱▱▱▱▱▱  0% · 0 / {len(plan)}',reply_markup=keys)
                     mid=getattr(result,'message_id',None)
                     if isinstance(mid,int):
                         row['_meter']=mid

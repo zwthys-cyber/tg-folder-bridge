@@ -17,7 +17,7 @@ def return_label(target):
         return '返回收藏列表'
     if target.startswith('bridge_search:'):
         return '返回搜索结果'
-    return '文件夹列表'
+    return '返回第 '+target.split(':')[-1]+' 页'
 
 
 def origin_target(message, uid=None, search_sessions=None):
@@ -48,6 +48,8 @@ def origin_target(message, uid=None, search_sessions=None):
                 return 'bridge_catalog:1'
         return safe_return_target(prefix + ':' + page[1])
     for button in buttons:
+        if re.fullmatch(r'(?:📁 )?返回第 [0-9]+ 页',button.text):
+            return safe_return_target(getattr(button,'callback_data',None))
         if button.text.removeprefix('📁 ') in {'返回筛选列表','文件夹列表', '返回收藏列表', '返回搜索结果'}:
             return safe_return_target(getattr(button, 'callback_data', None))
     return 'bridge_catalog:1'

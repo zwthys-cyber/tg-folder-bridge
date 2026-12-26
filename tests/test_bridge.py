@@ -706,7 +706,9 @@ class CloudTransfer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.bridge.store.search_catalog('测试', 999)), 1)
         self.bridge.app = NS(bot=NS(send_message=AsyncMock()))
         self.assertTrue(await self.bridge.search_text(999, 999, '1047'))
-        self.assertIn('测试文件夹1047', self.bridge.app.bot.send_message.call_args.args[1])
+        card=self.bridge.app.bot.send_message.call_args.kwargs
+        self.assertIn('测试文件夹1047',card['text'])
+        self.assertEqual(card['reply_markup'].inline_keyboard[0][0].callback_data,'bridge_view:job:1')
         self.assertFalse(await self.bridge.search_text(999, 999, '其他关键词'))
 
     async def test_admin_can_change_both_live_limits_and_persist_them(self):
