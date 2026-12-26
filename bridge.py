@@ -43,7 +43,10 @@ import automation_control
 VERSION = '0.13.0'
 
 
-class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
+from personal_catalog import PersonalCatalog, remember
+
+
+class Bridge(PersonalCatalog, Operations, BrowseNavigation, WholeDelivery, Notifications):
     def __init__(self):
         self.owners = {int(x) for x in os.environ['OWNER_IDS'].split(',') if x.strip()}
         self.relay_id = int(os.environ['RELAY_USER_ID'])
@@ -145,6 +148,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         app.add_handler(CommandHandler('dedup', self.dedup), group=-100)
         app.add_handler(CallbackQueryHandler(self.original, pattern=r'^bridge_original:'), group=-100)
         app.add_handler(CallbackQueryHandler(self.admin_callback, pattern=r'^bridge_admin:'), group=-100)
+        app.add_handler(CallbackQueryHandler(self.hub_callback,pattern=r'^(hub|bridge_list):'),group=-100)
         app.add_handler(CallbackQueryHandler(self.jump_callback, pattern=r'^bridge_jump:'), group=-100)
         app.add_handler(CallbackQueryHandler(self.delivery_callback, pattern=r'^bridge_delivery:'), group=-100)
         app.add_handler(CallbackQueryHandler(self.catalog_callback, pattern=r'^bridge_(catalog|open|view|page|search|fav|unfav|favorites):'), group=-100)
@@ -275,18 +279,17 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
 
     async def start_command(self, update, context):
         if update.effective_chat.type == 'private':
-            rows=self.store.catalog()
-            stats=self.store.resource_stats()
-            summary=await context.bot.send_message(update.effective_chat.id, resource_summary(stats))
-            text,markup=catalog_page(rows)
-            listing=await context.bot.send_message(update.effective_chat.id,text,reply_markup=markup)
-            self.store.register_catalog_panel(update.effective_chat.id,listing.message_id,summary.message_id)
+            chat=update.effective_chat.id
+            text,markup=self.panel_text(chat)
+            listing=await context.bot.send_message(chat,text,reply_markup=markup)
+            self.store.register_catalog_panel(chat,listing.message_id)
         raise ApplicationHandlerStop
 
     async def help_command(self, update, context):
         if update.effective_chat.type != 'private':
             raise ApplicationHandlerStop
         text = '发送 /start 查看文件夹列表，点击编号打开详情。\n点击“查看内容”会连续发送整个文件夹，不需点击下一组。\n/page 页码 跳转目录；也可点击列表中的跳转按钮。\n发送 /favorites 查看我的收藏。\n直接发送关键词搜索文件夹名称，也可搜索原收录资源。'
+        text+='\n直接发完整编号打开详情。👁 已浏览 · ✅ 已取回 · ⭐ 收藏 · 🆕 今日新增。\n最近浏览显示最近 50 个，筛选列表按打开时的顺序浏览。'
         text+='\n/notifications 更新通知，进入后点击开启或关闭。默认关闭。'
         if update.effective_user.id in self.owners:
             text += '\n\n管理员：\n/admin 控制面板\n/failures 失败任务\n/fetch 分享链接\n/folders 导入任务\n/status 任务编号\n/resume 任务编号\n/speed 下载并发 上传并发\n/add 标题 | 链接 | 关键词\n/delete 编号'
@@ -298,8 +301,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
 
     async def favorites_command(self, update, context):
         if update.effective_chat.type == 'private':
-            text,markup=catalog_page(self.favorite_rows(update.effective_user.id),
-                page_callback_prefix='bridge_favorites',favorites=True)
+            text,markup=self.panel_text(update.effective_user.id,'bridge_favorites')
             await context.bot.send_message(update.effective_chat.id,text,reply_markup=markup)
         raise ApplicationHandlerStop
 
@@ -307,6 +309,16 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
         rows = self.store.search_catalog(query, uid, owned=uid in self.owners)
         if not rows:
             return False
+        if query.isdecimal():
+            from personal_catalog import number
+            exact=[r for r in rows if number(r)==int(query)]
+            if len(exact)==1:
+                job=exact[0]
+                listing=self.personal_rows(uid,'bridge_catalog')
+                page=next((i//10+1 for i,r in enumerate(listing) if r['id']==job['id']),1)
+                await self.show_folder_card(self.app.bot,chat,job,self.store.files(job['id']),return_to=f'bridge_catalog:{page}')
+                remember(self.store,uid,job['id'])
+                return True
         if len(self.search_sessions) >= 1000:
             self.search_sessions.pop(next(iter(self.search_sessions)))
         token = uuid.uuid4().hex[:16]
@@ -343,8 +355,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
             if parts[0] in {'bridge_catalog','bridge_favorites'}:
                 page = int(parts[1])
                 favorites = parts[0] == 'bridge_favorites'
-                rows = self.favorite_rows(update.effective_user.id) if favorites else self.store.catalog()
-                text, markup = catalog_page(rows, page, parts[0], favorites=favorites)
+                text, markup = self.panel_text(update.effective_user.id,parts[0],page)
                 old_text=getattr(query.message,'text',None) or ''
                 if getattr(query.message, 'photo', None) or not old_text.startswith(('📁 文件夹列表','⭐ 我的收藏','搜索：')):
                     _,listing=await asyncio.gather(query.answer(),context.bot.send_message(update.effective_chat.id, text, reply_markup=markup))
@@ -352,7 +363,10 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                         self.store.register_catalog_panel(update.effective_chat.id,listing.message_id)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message)
                 else:
-                    await asyncio.gather(query.answer(),query.edit_message_text(text, reply_markup=markup))
+                    if old_text==text and getattr(query.message,'reply_markup',None)==markup:
+                        await query.answer()
+                    else:
+                        await asyncio.gather(query.answer(),query.edit_message_text(text, reply_markup=markup))
             elif parts[0] == 'bridge_search':
                 session = self.search_sessions.get(parts[1])
                 if not session or session[0] != update.effective_user.id:
@@ -392,9 +406,13 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 page = max(1, int(parts[2]))
                 items = self.store.files(job['id'])
                 if parts[0] == 'bridge_open' and page == 1:
+                    target=origin_target(query.message, update.effective_user.id, self.search_sessions)
+                    if len(parts)==4 and parts[3].isdigit():
+                        target=target.rsplit(':',1)[0]+':'+parts[3]
                     await asyncio.gather(query.answer(), self.show_folder_card(
                         context.bot, update.effective_chat.id, job, items,
-                        return_to=origin_target(query.message, update.effective_user.id, self.search_sessions)))
+                        return_to=target))
+                    remember(self.store,update.effective_user.id,job['id'])
                     deleted=await self.dismiss_catalog(context.bot,update.effective_chat.id,query.message)
                     await retire_menu(self,context.bot,update.effective_chat.id,query.message,clear=not deleted)
                 else:
@@ -432,12 +450,13 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
 
     async def show_folder_card(self, bot, chat, job, items, return_to='bridge_catalog:1'):
         from itertools import islice
+        neighbors=self.neighbors(chat,job['id'],return_to) if hasattr(self,'neighbors') else []
         sources=list(islice(image_sources(items),2))
         pair=tuple(item['file_id'] for item in sources) if len(sources)==2 else None
         photo=self.store.cached_preview_pair(job['id'],*pair) if pair else None
         if pair and not photo and getattr(self,'app',None) is not None:
             card=await send_folder_card(bot,chat,job,items,
-                favorite=self.store.is_favorite(chat,job['id']),return_to=return_to)
+                favorite=self.store.is_favorite(chat,job['id']),return_to=return_to,neighbors=neighbors)
             self.app.create_task(self.finish_preview(bot,chat,job,items,pair,card))
             return
         covers=[]
@@ -456,7 +475,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 pair=None
                 photo=covers[0][1] if covers else None
         reply = await send_folder_card(bot, chat, job, items, photo,
-                                       favorite=self.store.is_favorite(chat,job['id']), return_to=return_to)
+                                       favorite=self.store.is_favorite(chat,job['id']), return_to=return_to,neighbors=neighbors)
         if photo and getattr(reply, 'photo', None):
             if pair:
                 self.store.cache_preview_pair(job['id'],*pair,reply.photo[-1].file_id)
