@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup as Keyboard
 from telegram import InputMediaPhoto, InputMediaVideo, InputMediaDocument
 from telegram.error import RetryAfter, BadRequest, Forbidden
@@ -70,6 +71,8 @@ class WholeDelivery:
     def delivery_keys(self,row):
         sid=row['id'];job=self.store.get(row['job'])
         keys=[]
+        if row['state'] in ('queued','running'):
+            keys.append([Button('⏸ 暂停发送',callback_data=f'bridge_delivery:{sid}:stop')])
         if row['state']=='paused':
             keys.append([Button('重试发送',callback_data=f'bridge_delivery:{sid}:resume')])
         elif row['state']=='uncertain':
@@ -79,6 +82,9 @@ class WholeDelivery:
             keys.append([Button('📁 文件夹详情',callback_data=f"bridge_open:{job['id']}:1"),
                          favorite_button(job,self.store.is_favorite(row['owner'],job['id']))])
         target = safe_return_target(row.get('return_to'))
+        if row['state']=='complete' and hasattr(self,'neighbors'):
+            adjacent=self.neighbors(row['owner'],row['job'],target)
+            if adjacent:keys.append(adjacent)
         keys.append([Button('📁 ' + return_label(target),callback_data=target)])
         return Keyboard(keys)
 
@@ -97,7 +103,10 @@ class WholeDelivery:
             text+='\n部分文件被 Telegram 拒绝，其他文件已发送。重试只会补发未确认的文件。'
         elif row.get('error'):
             text+='\n有内容暂时无法发送，可稍后继续或联系管理员。'
-        await bot.send_message(row['owner'],text,reply_markup=self.delivery_keys(row))
+        result=await bot.send_message(row['owner'],text,reply_markup=self.delivery_keys(row))
+        if row['state']=='queued' and isinstance(getattr(result,'message_id',None),int):
+            self.store.db.execute('INSERT OR REPLACE INTO delivery_meters VALUES(?,?)',(row['id'],result.message_id))
+            self.store.db.commit()
 
     async def queue_whole_folder(self,bot,uid,job,origin,return_to='bridge_catalog:1'):
         if not self.can_view(job,uid):
@@ -193,12 +202,33 @@ class WholeDelivery:
         kind=pending['kind']
         # Use SQL here so the caller controls a single transaction with intent clearing.
         if kind=='detail':
+            if row.get('_meter'):
+                self.store.db.execute('INSERT OR REPLACE INTO delivery_meters VALUES(?,?)',(row['id'],row['_meter']))
             self.store.db.execute('UPDATE view_sessions SET detail_sent=1,sent_messages=sent_messages+1 WHERE id=? AND detail_sent=0',(row['id'],))
         elif kind=='media':
             items=pending['items']
             self.store.db.executemany('INSERT OR IGNORE INTO view_receipts VALUES(?,?,?)',
                 [(row['id'],x['source_chat'],x['source_message']) for x in items])
             self.store.db.execute('UPDATE view_sessions SET sent_messages=sent_messages+? WHERE id=?',(len(items),row['id']))
+
+    async def update_meter(self,bot,row,job,plan,progress,final=False):
+        mid=row.get('_meter')
+        if not mid or (not final and time.monotonic()-row.get('_tick',0)<3):
+            return
+        row['_tick']=time.monotonic()
+        count=progress.received_count(plan)
+        percent=count*100//max(1,len(plan))
+        bar='▰'*(percent//10)+'▱'*(10-percent//10)
+        label='✅ 已发送' if final and count==len(plan) else '⏸ 已暂停' if final else '正在发送'
+        text=f"📁 {job.get('title') or job['id']}\n{bar}  {percent}%\n{label} {count} / {len(plan)} · 剩余 {len(plan)-count}"
+        keys=None if final else Keyboard([[Button('⏸ 暂停发送',callback_data=f"bridge_delivery:{row['id']}:stop")]])
+        try:
+            await bot.edit_message_text(chat_id=row['owner'],message_id=mid,text=text,reply_markup=keys)
+        except RetryAfter as exc:
+            delay=exc.retry_after
+            row['_tick']+=delay.total_seconds() if hasattr(delay,'total_seconds') else float(delay)
+        except Exception as exc:
+            print('进度显示更新失败：'+type(exc).__name__,flush=True)
 
     async def execute_delivery(self,row):
         sid,uid=row['id'],row['owner'];job=self.store.get(row['job']);bot=self.app.bot
@@ -207,10 +237,20 @@ class WholeDelivery:
             return
         plan=json.loads(row['plan']);progress=self.store.view(sid,uid)
         self.delivery_state(sid,'running')
+        meter=self.store.db.execute('SELECT mid FROM delivery_meters WHERE session=?',(sid,)).fetchone()
+        if meter and progress.details_sent:
+            row['_meter']=meter[0]
         try:
             if not progress.details_sent:
                 pending={'kind':'detail'}
-                await self.delivery_step(row,pending,lambda:bot.send_message(uid,folder_details(job,plan)),
+                async def send_detail():
+                    keys=Keyboard([[Button('⏸ 暂停发送',callback_data=f'bridge_delivery:{sid}:stop')]])
+                    result=await bot.send_message(uid,folder_details(job,plan),reply_markup=keys)
+                    mid=getattr(result,'message_id',None)
+                    if isinstance(mid,int):
+                        row['_meter']=mid
+                        row['_tick']=time.monotonic()
+                await self.delivery_step(row,pending,send_detail,
                                          lambda:self.accepted_delivery_intent(row,pending))
             received={tuple(r) for r in self.store.db.execute('SELECT source_chat,source_message FROM view_receipts WHERE session=?',(sid,))}
             remaining=[x for x in plan if (x['source_chat'],x['source_message']) not in received]
@@ -222,6 +262,8 @@ class WholeDelivery:
                 try:
                     await self.delivery_step(row,pending,lambda:self.send_delivery_batch(bot,uid,group),
                                              lambda:self.accepted_delivery_intent(row,pending))
+                    if groups:
+                        await self.update_meter(bot,row,job,plan,progress)
                 except BadRequest as error:
                     # Only split explicit media rejections. A timeout may have
                     # delivered the album and must retain its uncertain intent.
@@ -238,6 +280,7 @@ class WholeDelivery:
                         groups.extend((group[mid:],group[:mid]))
                     else:
                         rejected+=1
+            await self.update_meter(bot,row,job,plan,progress,final=True)
             if rejected:
                 self.delivery_state(sid,'paused',pending={},error='RejectedMedia')
                 await self.delivery_status(bot,self.delivery(sid))
@@ -248,6 +291,7 @@ class WholeDelivery:
                 reply_markup=self.delivery_keys(dict(row,state='complete'))),lambda:None)
             self.delivery_state(sid,'complete',pending={})
         except DeliveryPaused:
+            await self.update_meter(bot,row,job,plan,progress,final=True)
             self.delivery_state(sid,'paused',pending={})
             await self.delivery_status(bot,self.delivery(sid))
         except asyncio.CancelledError:

@@ -9,6 +9,8 @@ from menu_actions import menu_guard, retire_menu
 
 class BrowseNavigation:
     def jump_rows(self, prefix, uid):
+        if prefix.startswith('bridge_list:'):
+            return self.personal_rows(uid,prefix),False
         if prefix == 'bridge_catalog':
             return self.store.catalog(), False
         if prefix == 'bridge_favorites':
@@ -28,7 +30,12 @@ class BrowseNavigation:
         except ValueError as error:
             await update.message.reply_text(str(error))
             return False
-        text,keys=catalog_page(rows,page,prefix,favorites=favorites)
+        if hasattr(self,'panel_text') and not prefix.startswith('bridge_search:'):
+            text,keys=self.panel_text(uid,prefix,page)
+        else:
+            text,keys=catalog_page(rows,page,prefix,favorites=favorites)
+            if prefix.startswith('bridge_search:'):
+                text='搜索：'+self.search_sessions[prefix.split(':')[1]][1]+'\n\n'+text
         sent=await context.bot.send_message(update.effective_chat.id,text,reply_markup=keys)
         if prefix=='bridge_catalog':
             self.store.register_catalog_panel(update.effective_chat.id,sent.message_id)

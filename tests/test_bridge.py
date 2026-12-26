@@ -120,15 +120,15 @@ class CloudTransfer(unittest.IsolatedAsyncioTestCase):
         bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=7,message_id=902,reply_markup=None)
         bot.delete_message.assert_not_awaited()
 
-    async def test_catalog_pair_is_recorded_and_survives_store_reopen(self):
+    async def test_single_catalog_is_recorded_and_survives_store_reopen(self):
         bot=NS(send_message=AsyncMock(side_effect=[NS(message_id=201),NS(message_id=205)]))
         update=NS(effective_chat=NS(type='private',id=7))
         with self.assertRaises(ApplicationHandlerStop):
             await self.bridge.start_command(update,NS(bot=bot))
-        self.assertEqual(self.bridge.store.catalog_panel_stats(7,205),201)
+        self.assertIsNotNone(self.bridge.store.db.execute('SELECT 1 FROM catalog_panels WHERE chat=7 AND list_message=201 AND stats_message IS NULL').fetchone())
         path=self.bridge.store.db.execute('PRAGMA database_list').fetchone()[2]
         self.bridge.store.db.close();self.bridge.store=Store(path)
-        self.assertEqual(self.bridge.store.catalog_panel_stats(7,205),201)
+        self.assertIsNotNone(self.bridge.store.db.execute('SELECT 1 FROM catalog_panels WHERE chat=7 AND list_message=201 AND stats_message IS NULL').fetchone())
 
     async def test_folder_details_and_unknown_stats_are_not_deleted(self):
         bot=NS(delete_message=AsyncMock())
@@ -137,16 +137,16 @@ class CloudTransfer(unittest.IsolatedAsyncioTestCase):
         await self.bridge.dismiss_catalog(bot,7,NS(message_id=22,text='📁 文件夹列表'))
         bot.delete_message.assert_awaited_once_with(chat_id=7,message_id=22)
 
-    async def test_start_sends_statistics_then_catalog(self):
+    async def test_start_sends_statistics_with_catalog(self):
         bot=NS(send_message=AsyncMock())
         update=NS(effective_chat=NS(type='private',id=7))
         with self.assertRaises(ApplicationHandlerStop):
             await self.bridge.start_command(update,NS(bot=bot))
         messages=[c.args[1] for c in bot.send_message.await_args_list]
-        self.assertEqual(len(messages),2)
-        self.assertTrue(messages[0].startswith('📊 资源统计'))
-        self.assertIn('文件夹：0 个',messages[0])
-        self.assertTrue(messages[1].startswith('📁 文件夹列表'))
+        self.assertEqual(len(messages),1)
+        self.assertTrue(messages[0].startswith('📁 文件夹列表'))
+        self.assertIn('0 张图片',messages[0])
+        self.assertIn('共 0 个文件夹',messages[0])
 
     async def test_upload_order_matches_source_even_when_native_video_arrives_later(self):
         media=[NS(chat_id=101,id=n,raw_text='',photo=None,document=NS(id=n),

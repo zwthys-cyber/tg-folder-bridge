@@ -108,6 +108,8 @@ class Store:
         self.db.row_factory = sqlite3.Row
         had_notices=self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_events'").fetchone()
         self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS delivery_meters(session TEXT PRIMARY KEY,mid INTEGER);
+            CREATE TABLE IF NOT EXISTS folder_visits(owner INTEGER,job TEXT,at REAL,PRIMARY KEY(owner,job));
             CREATE TABLE IF NOT EXISTS capture_priorities (job TEXT PRIMARY KEY,touched REAL);
             CREATE TABLE IF NOT EXISTS subscribers (
                 owner INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 0

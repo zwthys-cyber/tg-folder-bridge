@@ -12,12 +12,12 @@ def resource_summary(stats):
             f'　• 视频：{stats["videos"]} 个')
 
 
-def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=False):
+def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=False, ordered=False):
     def number(row):
         match=re.search(r'(\d+)\s*$',row.get('title') or '')
         return (1,int(match[1])) if match else (0,0)
     # Sort before slicing pages; keep input order for equal/missing numbers.
-    rows=sorted(rows,key=number,reverse=True)
+    if not ordered:rows=sorted(rows,key=number,reverse=True)
     pages = max(1, (len(rows) + 9) // 10)
     page = max(1, min(page, pages))
     start = (page - 1) * 10
@@ -29,7 +29,7 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
         title = row['title'] or ('文件夹 ' + row['id'][:8])
         pending = (f"可用，{row['partial_notice']}" if row.get('partial_notice') else '，内容核验中' if row.get('audit_public') else
                    '，导入未完成' if row.get('state', 'complete') != 'complete' else '')
-        body.append(f"{i}. 📁 {title}（{row['file_count']} 个文件{pending}）")
+        body.append(f"{i}. {row.get('icon','📁')} {title}（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
     for offset in range(0, len(selected), 5):
         buttons.append([InlineKeyboardButton(str(offset + i + 1),
                         callback_data=f"bridge_open:{row['id']}:1")
@@ -47,7 +47,7 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
         body.append('你还没有收藏文件夹。' if favorites else '暂时没有已导入完成的文件夹，请稍后查看。')
     if favorites:
         buttons.append([InlineKeyboardButton('📁 文件夹列表', callback_data='bridge_catalog:1')])
-    return '\n\n'.join(body), InlineKeyboardMarkup(buttons)
+    return ('\n' if ordered else '\n\n').join(body), InlineKeyboardMarkup(buttons)
 
 
 def folder_details(job, items, starting=True):
@@ -67,6 +67,11 @@ def folder_details(job, items, starting=True):
     # The source convention counts the folder information message as one
     # message in addition to its media entries; navigation is not included.
     availability = f"{len(items)} 个文件可用，{job['partial_notice']}\n\n" if job.get('partial_notice') else ''
+    if not starting:
+        updated=job.get('source_updated_at') or job.get('source_created_at')
+        date=f'\n📅 {updated}' if updated else ''
+        return (f"📁 {title}\n{availability}\n🖼 图片数：{counts['photo']} 张  ·  🎬 视频数：{counts['video']} 个\n"
+                f"📦 共 {len(items)} 个文件  ·  {total}{date}")
     return (f'📁 {title}\n\n{availability}📖 内容统计：\n'
             f'　• 消息数：{len(items)+1} 条\n'
             f'　• 图片数：{counts["photo"]} 张\n'
@@ -83,12 +88,13 @@ def favorite_button(job, saved=False):
         callback_data=f"{'bridge_unfav' if saved else 'bridge_fav'}:{job['id']}")
 
 
-async def send_folder_card(bot, chat, job, items, photo=None, favorite=False, return_to='bridge_catalog:1'):
+async def send_folder_card(bot, chat, job, items, photo=None, favorite=False, return_to='bridge_catalog:1', neighbors=None):
     return_to = safe_return_target(return_to)
     rows = [
         [InlineKeyboardButton('查看内容', callback_data=f"bridge_view:{job['id']}:1")],
         [favorite_button(job,favorite),InlineKeyboardButton('⭐ 我的收藏',callback_data='bridge_favorites:1')],
         [InlineKeyboardButton(return_label(return_to), callback_data=return_to)]]
+    if neighbors:rows.insert(-1,neighbors)
     keyboard = InlineKeyboardMarkup(rows)
     text = folder_details(job, items, starting=False)
     if photo:

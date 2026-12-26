@@ -72,7 +72,7 @@ class Catalog(unittest.IsolatedAsyncioTestCase):
         bot.send_media_group.assert_not_awaited()
         args = bot.send_photo.call_args.kwargs
         self.assertEqual(args['photo'], 'photo-id')
-        self.assertIn('📖 内容统计：', args['caption'])
+        self.assertIn('图片数：1 张', args['caption'])
         self.assertNotIn('开始发送内容', args['caption'])
         buttons = args['reply_markup'].inline_keyboard
         self.assertEqual(buttons[0][0].callback_data, 'bridge_view:job:1')
