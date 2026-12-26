@@ -195,3 +195,44 @@ class WholeFolder(unittest.IsolatedAsyncioTestCase):
             keys=call.kwargs.get('reply_markup')
             if keys:
                 self.assertFalse(any('停止' in b.text for line in keys.inline_keyboard for b in line))
+
+    async def test_catalog_invalidation(self):
+        store=self.app.store
+        rows=store.catalog()
+        rows[0]['title']='changed'
+        self.assertNotEqual(store.catalog()[0]['title'],'changed')
+        stats=store.resource_stats()
+        store.favorite(7,'job')
+        self.assertEqual(store.resource_stats(),stats)
+        with store.db:
+            store.db.execute('UPDATE jobs SET catalog_hidden=1')
+        self.assertEqual(store.catalog(),[])
+        self.assertEqual(store.resource_stats()['folders'],0)
+        import sqlite3
+        other=sqlite3.connect(self.path)
+        with other:
+            other.execute('UPDATE jobs SET catalog_hidden=0')
+        other.close()
+        self.assertEqual(store.resource_stats(),stats)
+
+    async def test_rejected_file_does_not_block_remaining_media(self):
+        from telegram.error import BadRequest
+        async def album(**kw):
+            if any(m.media=='3' for m in kw['media']):
+                raise BadRequest('Wrong file identifier/http url specified')
+        async def single(**kw):
+            if kw['document']=='3':
+                raise BadRequest('Wrong file identifier/http url specified')
+        self.bot.send_media_group.side_effect=album
+        self.bot.send_document.side_effect=single
+        row=await self.enqueue()
+        await self.app.execute_delivery(row)
+        self.assertEqual(self.app.delivery(row['id'])['error'],'RejectedMedia')
+        progress=self.app.store.view(row['id'],7)
+        self.assertEqual(progress.received_count(json.loads(row['plan'])),20)
+        self.bot.send_document.reset_mock(side_effect=True)
+        self.bot.send_media_group.reset_mock(side_effect=True)
+        await self.app.execute_delivery(self.app.delivery(row['id']))
+        self.bot.send_media_group.assert_not_awaited()
+        self.assertEqual(self.bot.send_document.await_args.kwargs['document'],'3')
+        self.assertEqual(self.app.delivery(row['id'])['state'],'complete')

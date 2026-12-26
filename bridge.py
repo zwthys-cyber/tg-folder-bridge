@@ -836,7 +836,7 @@ class Bridge(Operations, BrowseNavigation, WholeDelivery, Notifications):
                 raise ApplicationHandlerStop
         elif not message.forward_origin:
             raise ApplicationHandlerStop
-        for kind in ('photo', 'video', 'document', 'animation', 'audio', 'voice', 'video_note'):
+        for kind in ('photo', 'video', 'animation', 'document', 'audio', 'voice', 'video_note'):
             media = getattr(message, kind, None)
             if media:
                 if kind == 'photo':
