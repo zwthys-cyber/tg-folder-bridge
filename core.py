@@ -575,7 +575,34 @@ class Store:
         self.db.execute('UPDATE jobs SET title=? WHERE id=?', (title, job))
         self.db.commit()
 
+    def _public_cache(self, key, load):
+        # Only catalog inputs invalidate this connection's snapshots. Menu
+        # receipts and favorites change constantly, but do not affect them.
+        if not hasattr(self, '_snapshots'):
+            self._snapshots = {}
+            self.db.execute('CREATE TEMP TABLE IF NOT EXISTS catalog_dirty(flag INTEGER PRIMARY KEY)')
+            for table in ('jobs', 'files', 'source_entries', 'archive_entries'):
+                for event in ('INSERT','UPDATE','DELETE'):
+                    self.db.execute(f"""CREATE TEMP TRIGGER IF NOT EXISTS dirty_{table}_{event}
+                        AFTER {event} ON main.{table} BEGIN
+                        INSERT INTO catalog_dirty SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM catalog_dirty); END""")
+        if self.db.in_transaction:
+            return load()
+        version = self.db.execute('PRAGMA data_version').fetchone()[0]
+        if version != getattr(self,'_snapshot_version',None) or self.db.execute(
+                'SELECT 1 FROM catalog_dirty').fetchone():
+            self._snapshots.clear()
+            self._snapshot_version = version
+            with self.db:
+                self.db.execute('DELETE FROM catalog_dirty')
+        if key not in self._snapshots:
+            self._snapshots[key] = load()
+        return self._snapshots[key]
+
     def catalog(self):
+        return [dict(row) for row in self._public_cache('rows', self._catalog_rows)]
+
+    def _catalog_rows(self):
         return [dict(x) for x in self.db.execute('''
             SELECT jobs.*, count(files.file_id) AS file_count FROM jobs
             JOIN files ON files.job=jobs.id WHERE jobs.catalog_hidden=0
@@ -584,6 +611,9 @@ class Store:
         ''')]
 
     def resource_stats(self):
+        return dict(self._public_cache('stats', self._resource_stats))
+
+    def _resource_stats(self):
         row=self.db.execute('''SELECT count(DISTINCT j.id) AS folders,count(*) AS media,
             coalesce(sum(coalesce(e.kind,a.kind,f.kind)='photo'),0) AS photos,
             coalesce(sum(coalesce(e.kind,a.kind,f.kind)='video'),0) AS videos

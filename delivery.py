@@ -93,6 +93,8 @@ class WholeDelivery:
             pending=json.loads(row['pending']) if row['pending'] else {}
             count=len(pending.get('items',[]))
             text+=f'\n请先检查聊天中的上一批（{count} 个媒体文件），确认后选择下方操作。' if count else '\n请检查上一条详情或完成提示是否收到，再选择下方操作。'
+        elif row.get('error')=='RejectedMedia':
+            text+='\n部分文件被 Telegram 拒绝，其他文件已发送。重试只会补发未确认的文件。'
         elif row.get('error'):
             text+='\n有内容暂时无法发送，可稍后继续或联系管理员。'
         await bot.send_message(row['owner'],text,reply_markup=self.delivery_keys(row))
@@ -212,10 +214,34 @@ class WholeDelivery:
                                          lambda:self.accepted_delivery_intent(row,pending))
             received={tuple(r) for r in self.store.db.execute('SELECT source_chat,source_message FROM view_receipts WHERE session=?',(sid,))}
             remaining=[x for x in plan if (x['source_chat'],x['source_message']) not in received]
-            for group in batches(remaining):
-                pending={'kind':'media','items':group}
-                await self.delivery_step(row,pending,lambda:self.send_delivery_batch(bot,uid,group),
-                                         lambda:self.accepted_delivery_intent(row,pending))
+            rejected = 0
+            groups = list(reversed(batches(remaining)))
+            while groups:
+                group = groups.pop()
+                pending = {'kind':'media','items':group}
+                try:
+                    await self.delivery_step(row,pending,lambda:self.send_delivery_batch(bot,uid,group),
+                                             lambda:self.accepted_delivery_intent(row,pending))
+                except BadRequest as error:
+                    # Only split explicit media rejections. A timeout may have
+                    # delivered the album and must retain its uncertain intent.
+                    if not any(key in str(error).lower() for key in (
+                            'wrong file identifier', 'file_id_invalid', 'file reference expired',
+                            'wrong type of the web page content', 'media_invalid')):
+                        raise
+                    current = self.delivery(sid)
+                    self.delivery_state(sid,current['state'],pending={})
+                    if current['state']=='stopping':
+                        raise DeliveryPaused
+                    if len(group)>1:
+                        mid=len(group)//2
+                        groups.extend((group[mid:],group[:mid]))
+                    else:
+                        rejected+=1
+            if rejected:
+                self.delivery_state(sid,'paused',pending={},error='RejectedMedia')
+                await self.delivery_status(bot,self.delivery(sid))
+                return
             pending={'kind':'footer'}
             await self.delivery_step(row,pending,lambda:bot.send_message(uid,
                 f'✅ 文件夹内容发送完成\n\n共发送 {progress.message_count} 条消息',
