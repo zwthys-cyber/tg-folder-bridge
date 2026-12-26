@@ -1,0 +1,22 @@
+[Unit]
+Description=Prepare Telegram folder previews
+After=network-online.target tg-folder-server.service
+[Service]
+Type=oneshot
+User=tgbridge
+Group=tgbridge
+WorkingDirectory=/opt/tg-folder-bridge
+ExecStart=/opt/tg-folder-bridge/.venv/bin/python /opt/tg-folder-bridge/preview_warm.py
+CPUQuota=40%
+MemoryHigh=320M
+MemoryMax=512M
+MemorySwapMax=64M
+Nice=15
+IOWeight=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tg-folder-bridge/data
+TimeoutStartSec=30min
