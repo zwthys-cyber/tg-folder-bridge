@@ -165,7 +165,10 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
                     **({'supports_streaming':True} if '_original' in x else {}))
                     for x in album])
             elif album:
-                await send_one(bot,chat,album[0],use_preview=False)
+                if album[0]['kind']=='document':
+                    await send_one(bot,chat,album[0],use_preview=False)
+                else:
+                    await send_one(bot,chat,album[0])
         except BadRequest as exc:
             if not rejected(exc) or not any('_original' in x for x in album):
                 raise
