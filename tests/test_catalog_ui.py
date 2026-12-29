@@ -9,7 +9,7 @@ class Catalog(unittest.IsolatedAsyncioTestCase):
         rows = [dict(id=f'job{i}', title=f'文件夹{i}', file_count=i+1) for i in range(12)]
         text, keyboard = catalog_page(rows)
         self.assertIn('共 12 个文件夹', text)
-        self.assertIn('文件夹11（12 个文件）', text)
+        self.assertIn('文件夹11　　　　（12 个文件）', text)
         self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, 'bridge_open:job11:1')
         self.assertEqual(keyboard.inline_keyboard[-1][-1].callback_data, 'bridge_catalog:2')
         text, keyboard = catalog_page(rows, 2)
@@ -73,6 +73,7 @@ class Catalog(unittest.IsolatedAsyncioTestCase):
         args = bot.send_photo.call_args.kwargs
         self.assertEqual(args['photo'], 'photo-id')
         self.assertIn('图片数：1 张', args['caption'])
+        self.assertLess(args['caption'].index('📦 共'), args['caption'].index('🖼 图片数'))
         self.assertNotIn('开始发送内容', args['caption'])
         buttons = args['reply_markup'].inline_keyboard
         self.assertEqual(buttons[0][0].callback_data, 'bridge_view:job:1')

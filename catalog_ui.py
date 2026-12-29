@@ -31,7 +31,7 @@ def catalog_page(rows, page=1, page_callback_prefix='bridge_catalog', favorites=
         title = row['title'] or ('文件夹 ' + row['id'][:8])
         pending = (f"可用，{row['partial_notice']}" if row.get('partial_notice') else '，内容核验中' if row.get('audit_public') else
                    '，导入未完成' if row.get('state', 'complete') != 'complete' else '')
-        body.append(f"{i}. {title}（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
+        body.append(f"{i}. {title}　　　　（{row['file_count']} 个文件{pending}）{row.get('extra','')}")
     for offset in range(0, len(selected), 5):
         buttons.append([InlineKeyboardButton(str(offset + i + 1),
                         callback_data=f"bridge_open:{row['id']}:1")
@@ -148,20 +148,33 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
         if progress is not None:
             progress.record_details()
     selected = groups[page-1]
+    from video_streaming import playable, originals, rejected
+    from telegram.error import BadRequest
+    store = getattr(getattr(send_one,'__self__',None),'store',None)
+    if store is not None:
+        selected = [playable(store.db,x) for x in selected]
     album = []
     media_types = {'document': InputMediaDocument, 'video': InputMediaVideo}
 
     async def flush():
-        if len(album) >= 2:
-            media_type = media_types[album[0]['kind']]
-            await bot.send_media_group(chat_id=chat, media=[media_type(
-                media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None)
-                for x in album])
-        elif album:
-            if album[0]['kind'] == 'document':
-                await send_one(bot, chat, album[0], use_preview=False)
-            else:
-                await send_one(bot, chat, album[0])
+        try:
+            if len(album) >= 2:
+                media_type = media_types[album[0]['kind']]
+                await bot.send_media_group(chat_id=chat, media=[media_type(
+                    media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None,
+                    **({'supports_streaming':True} if '_original' in x else {}))
+                    for x in album])
+            elif album:
+                await send_one(bot,chat,album[0],use_preview=False)
+        except BadRequest as exc:
+            if not rejected(exc) or not any('_original' in x for x in album):
+                raise
+            for original in originals(store.db,album):
+                await send_one(bot,chat,original,use_preview=False)
+                if progress is not None:
+                    progress.record([original])
+            album.clear()
+            return
         if album and progress is not None:
             progress.record(album)
         album.clear()

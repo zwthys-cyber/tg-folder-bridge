@@ -105,6 +105,8 @@ def source_entry(message, position):
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
+        from video_streaming import ensure_schema
+        ensure_schema(self.db)
         self.db.row_factory = sqlite3.Row
         had_notices=self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_events'").fetchone()
         self.db.executescript('''
