@@ -61,6 +61,9 @@ class Operations:
                  f"等待自动补收：{recovering}；需人工处理：{len(failures)-recovering}",
                  f'磁盘可用：{disk.free/1024**3:.1f} / {disk.total/1024**3:.1f} GiB',
                  f'并发上限：下载 {self.download_workers}，上传 {self.upload_workers}']
+        from video_streaming import status
+        copies = status(self.store.db)
+        lines.append(f"在线播放  已就绪 {copies.get('ready',0)}，排队 {copies.get('queued',0)}，待核查 {copies.get('review',0)}，失败 {copies.get('failed',0)}")
         active = self.active
         if states.get('cancelled',0):
             lines.append(f"已停止补收：{states['cancelled']} 个任务（已保存文件保留）")

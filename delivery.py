@@ -8,6 +8,7 @@ from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup as Key
 from telegram import InputMediaPhoto, InputMediaVideo, InputMediaDocument
 from telegram.error import RetryAfter, BadRequest, Forbidden
 from telegram.ext import ApplicationHandlerStop
+from video_streaming import playable, originals, rejected as media_rejected
 from catalog_ui import folder_details, favorite_button
 from menu_actions import menu_guard, retire_menu
 from delivery_pacing import DeliveryPacer
@@ -192,9 +193,10 @@ class WholeDelivery:
         if len(items)>1:
             media_types={'photo':InputMediaPhoto,'video':InputMediaVideo,'document':InputMediaDocument}
             return await bot.send_media_group(chat_id=uid,media=[media_types[x['kind']](
-                media=x['file_id'],caption=(x.get('caption') or '')[:1024],parse_mode=None) for x in items])
+                media=x['file_id'],caption=(x.get('caption') or '')[:1024],parse_mode=None, **({'supports_streaming':True} if '_original' in x else {})) for x in items])
         item=items[0];kind=item['kind']
         kwargs={'chat_id':uid,kind:item['file_id']}
+        if '_original' in item:kwargs['supports_streaming']=True
         if kind!='video_note':kwargs.update(caption=(item.get('caption') or '')[:1024],parse_mode=None)
         return await getattr(bot,'send_'+kind)(**kwargs)
 
@@ -254,6 +256,7 @@ class WholeDelivery:
                                          lambda:self.accepted_delivery_intent(row,pending))
             received={tuple(r) for r in self.store.db.execute('SELECT source_chat,source_message FROM view_receipts WHERE session=?',(sid,))}
             remaining=[x for x in plan if (x['source_chat'],x['source_message']) not in received]
+            remaining=[playable(self.store.db,x) for x in remaining]
             rejected = 0
             groups = list(reversed(batches(remaining)))
             while groups:
@@ -267,15 +270,15 @@ class WholeDelivery:
                 except BadRequest as error:
                     # Only split explicit media rejections. A timeout may have
                     # delivered the album and must retain its uncertain intent.
-                    if not any(key in str(error).lower() for key in (
-                            'wrong file identifier', 'file_id_invalid', 'file reference expired',
-                            'wrong type of the web page content', 'media_invalid')):
+                    if not media_rejected(error):
                         raise
                     current = self.delivery(sid)
                     self.delivery_state(sid,current['state'],pending={})
                     if current['state']=='stopping':
                         raise DeliveryPaused
-                    if len(group)>1:
+                    if any('_original' in x for x in group):
+                        groups.extend(reversed(batches(originals(self.store.db,group))))
+                    elif len(group)>1:
                         mid=len(group)//2
                         groups.extend((group[mid:],group[:mid]))
                     else:
