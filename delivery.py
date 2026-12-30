@@ -135,6 +135,7 @@ class WholeDelivery:
         plan=[{key:item.get(key) for key in fields} for item in display_order(self.store.files(job['id']))]
         progress=self.store.start_view(uid,job['id'])
         with self.store.db:
+            self.store.db.execute('INSERT OR REPLACE INTO playback_requests VALUES(?,?)',(job['id'],time.time()))
             self.store.db.execute('INSERT INTO deliveries(id,owner,job,origin,state,plan,return_to) VALUES(?,?,?,?,?,?,?)',
                                   (progress.id,uid,job['id'],origin,'queued',json.dumps(plan),safe_return_target(return_to)))
         self.wake_deliveries()

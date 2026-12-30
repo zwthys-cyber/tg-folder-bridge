@@ -103,7 +103,7 @@ class Operations:
             backup_status = '目录暂不可读，请检查 BACKUP_DIR 权限'
         lines.append('最近备份：' + backup_status)
         keyboard = Keyboard([
-            [Button('🔄 刷新',callback_data='bridge_admin:panel')],
+            [Button('🔄 刷新',callback_data='bridge_admin:panel'),Button('视频处理中心',callback_data='bridge_admin:video')],
             [Button('继续采集' if control.paused(root,'collector') else '暂停采集',callback_data='bridge_admin:collector:'+('resume' if control.paused(root,'collector') else 'pause')),
              Button('继续新转存' if control.paused(root,'transfers') else '暂停新转存',callback_data='bridge_admin:transfers:'+('resume' if control.paused(root,'transfers') else 'pause'))],
             [Button('⚠️ 失败任务',callback_data='bridge_admin:failures:1'),
@@ -286,6 +286,26 @@ class Operations:
             raise ApplicationHandlerStop
         parts=query.data.split(':')
         action=parts[1]
+        if action=='video':
+            from playback_policy import paused,report
+            db=self.store.db
+            cmd=parts[2] if len(parts)==3 else ''
+            with db:
+                if cmd in ('pause','resume'):
+                    db.execute("INSERT OR REPLACE INTO playback_control VALUES('paused',?)",(int(cmd=='pause'),))
+                if cmd=='retry':
+                    db.execute("UPDATE playback_cache SET attempts=0,next_at=0,state='queued',error='' WHERE state='failed' AND stage_message IS NULL AND upload_message IS NULL")
+            await query.answer()
+            stop=paused(db)
+            keys=Keyboard([[Button('继续' if stop else '暂停',callback_data='bridge_admin:video:'+('resume' if stop else 'pause')),
+                            Button('重试失败项',callback_data='bridge_admin:video:retry')],
+                           [Button('刷新',callback_data='bridge_admin:video'),Button('返回',callback_data='bridge_admin:panel')]])
+            from telegram.error import BadRequest
+            try:
+                await query.edit_message_text(report(db),reply_markup=keys)
+            except BadRequest as exc:
+                if 'message is not modified' not in str(exc).lower():raise
+            raise ApplicationHandlerStop
         if action=='backup':
             await query.answer('正在创建备份')
             result=await self.run_backup()
