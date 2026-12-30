@@ -52,6 +52,7 @@ def status(db):
 
 def recover(db):
     with db:
+        db.execute("UPDATE playback_cache SET state='review',error='VerificationInterrupted' WHERE state='verifying'")
         db.execute("UPDATE playback_cache SET state='review',error='UploadReceiptUnknown' WHERE state='uploading'")
         db.execute("UPDATE playback_cache SET state='queued' WHERE state='working'")
         db.execute("UPDATE playback_cache SET state='failed',error='RetryBudgetExhausted' WHERE state='queued' AND attempts>=3")
