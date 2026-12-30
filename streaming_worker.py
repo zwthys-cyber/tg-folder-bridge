@@ -23,6 +23,8 @@ from telegram.error import BadRequest, RetryAfter
 from telethon import TelegramClient, types, utils
 from telethon.sessions import MemorySession
 from core import Store
+from content_identity import raw_digest
+from playback_policy import next_video, paused, resources, reuse
 from playback_recovery import install, begin, acknowledge, reconcile, error_code
 from fast_download import download_file
 from fast_upload import upload_file
@@ -32,6 +34,9 @@ from video_streaming import (MAX_UPLOAD, ensure_schema, faststart, ffmpeg_comman
 
 
 async def command(args, timeout=21600):
+    if args[0]=='ffmpeg':
+        from imageio_ffmpeg import get_ffmpeg_exe
+        args=[get_ffmpeg_exe(),*args[1:]]
     process = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
                                                    stderr=asyncio.subprocess.DEVNULL)
     try:
@@ -107,6 +112,46 @@ class Worker:
                 self.db.execute("""UPDATE playback_cache SET state='review',error='LegacyUnknown'
                     WHERE state='queued' AND original_id IN (SELECT original_id FROM streaming_videos
                     WHERE state IN ('review','uploading','staging'))""")
+
+    def refresh_new(self):
+        for key,touched in self.db.execute('SELECT job,touched FROM playback_new WHERE touched>0').fetchall():
+            if self.db.execute("SELECT 1 FROM jobs WHERE id=? AND state='complete' AND catalog_hidden=0",(key,)).fetchone():
+                seed(self.db,self.store.files(key),10**11+touched)
+            with self.db:
+                self.db.execute('UPDATE playback_new SET touched=? WHERE job=? AND touched=?',(-touched,key,touched))
+
+    async def native(self,bot,client,row,message,source):
+        doc=message.document
+        if row['original_kind']!='video' or doc.mime_type!='video/mp4' or not any(
+                isinstance(a,types.DocumentAttributeVideo) and a.supports_streaming for a in doc.attributes):
+            return False
+        self.phase='header'
+        try:
+            with source.open('wb') as out:
+                async for part in client.iter_download(doc,request_size=512*1024,limit=4):
+                    out.write(part)
+            if not faststart(source):return False
+            info=await probe(source)
+            if not info['copy']:return False
+        except (ValueError,KeyError,RuntimeError,TimeoutError):
+            return False
+        finally:
+            source.unlink(missing_ok=True)
+        original=row['original_id']
+        self.update(original,state='verifying')
+        try:
+            ref=await self.verify(bot,client,original,doc)
+        except (BadRequest,ValueError):
+            self.update(original,state='working')
+            return False
+        self.update(original,state='ready',playable_id=ref,width=info['width'],height=info['height'],duration=info['duration'])
+        self.mode(original,'native')
+        return True
+
+    def mode(self,original,name):
+        with self.db:
+            self.db.execute('UPDATE playback_identity SET mode=? WHERE original_id=?',(name,original))
+        print('streaming completed mode='+name,flush=True)
 
     async def verify(self, bot, client, packed, document):
         ids = []
@@ -193,23 +238,37 @@ class Worker:
                 message = await client.get_messages(self.owner, ids=reply.message_id)
             if not message or not message.document or message.file.size != row['size']:
                 raise ValueError('StagedSourceMismatch')
+            doc=str(message.document.id)
+            if reuse(self.db,row,doc):
+                print('streaming completed mode=duplicate',flush=True)
+                return
+            if await self.native(bot,client,row,message,source):
+                return
             self.phase = 'download'
             print('streaming phase=download bytes='+str(row['size']), flush=True)
             with source.open('wb') as output:
                 await download_file(client, message, output, workers=2)
             if source.stat().st_size != row['size']:
                 raise ValueError('IncompleteSourceDownload')
+            if reuse(self.db,row,doc,await asyncio.to_thread(raw_digest,source)):
+                print('streaming completed mode=duplicate',flush=True)
+                return
             self.phase = 'probe'
             info = await probe(source)
-            self.phase = 'remux' if info['copy'] and row['size'] <= MAX_UPLOAD else 'transcode'
-            print('streaming phase='+('remux' if info['copy'] and row['size'] <= MAX_UPLOAD else 'transcode'),flush=True)
+            if info['width']*info['height']>1920*1080 or memory_available()<1024**3:
+                self.threads=1
+            mode='transcode'
+            if row['size']<=MAX_UPLOAD and info['video_copy']:
+                mode='remux' if info['copy'] else 'audio'
+            self.phase=mode
+            print('streaming phase='+mode+' threads='+str(self.threads),flush=True)
             try:
-                await command(ffmpeg_command(source, target, info, row['size']))
+                await command(ffmpeg_command(source,target,info,row['size'],threads=self.threads))
+                if target.stat().st_size>MAX_UPLOAD:raise ValueError('TooLarge')
             except ValueError:
-                if not info['copy'] or row['size'] > MAX_UPLOAD:
-                    raise
-                self.phase = 'transcode'
-                await command(ffmpeg_command(source, target, info, row['size'], force_transcode=True))
+                if mode=='transcode':raise
+                self.phase=mode='transcode'
+                await command(ffmpeg_command(source,target,info,row['size'],force_transcode=True,threads=self.threads))
             self.phase = 'validate'
             output = await probe(target)
             if (not output['copy'] or not faststart(target) or target.stat().st_size > MAX_UPLOAD
@@ -235,10 +294,19 @@ class Worker:
             row['upload_message'] = sent.id
             acknowledge(self.db, original, 'playable', sent.id)
             await self.finish(bot,client,original,sent,output)
+            self.mode(original,mode)
             target.unlink()
             row['upload_message'] = sent.id
 
         print('streaming ready '+json.dumps(status(self.db)),flush=True)
+
+    async def monitor(self,task):
+        while not task.done():
+            done,_=await asyncio.wait([task],timeout=15)
+            if not done:
+                with self.db:
+                    self.db.executemany('INSERT OR REPLACE INTO playback_control VALUES(?,?)',
+                        [('heartbeat',time.time()),('free_mb',memory_available()//1024**2),('threads',self.threads)])
 
     async def run(self, limit=0):
         from bot_api_config import endpoint
@@ -270,12 +338,21 @@ class Worker:
                         await self.cleanup(bot,dict(stale))
                     completed=0;failures=0;last_seed=time.monotonic()
                     while True:
+                        available=memory_available()
+                        self.threads,delay=resources(available,os.getloadavg()[0])
+                        with self.db:
+                            self.db.executemany('INSERT OR REPLACE INTO playback_control VALUES(?,?)',
+                                [('heartbeat',time.time()),('free_mb',available//1024**2),('threads',self.threads)])
+                        if paused(self.db) or not self.threads:
+                            await asyncio.sleep(10)
+                            continue
                         cooldown=self.db.execute("SELECT value FROM playback_control WHERE key='cooldown'").fetchone()
                         if cooldown and cooldown[0]>time.time():
                             await asyncio.sleep(min(30,cooldown[0]-time.time()));continue
                         if time.monotonic()-last_seed>600:
                             self.seed();last_seed=time.monotonic()
-                        row=self.db.execute("SELECT * FROM playback_cache WHERE state='queued' AND next_at<=? AND attempts<3 ORDER BY priority DESC,size LIMIT 1",(time.time(),)).fetchone()
+                        self.refresh_new()
+                        row=next_video(self.db,time.time())
                         if row is None:
                             if limit:
                                 return
@@ -285,11 +362,18 @@ class Worker:
                         if self.db.execute("SELECT 1 FROM deliveries WHERE state IN ('queued','running','stopping') LIMIT 1").fetchone():
                             await asyncio.sleep(15)
                             continue
-                        if memory_available()<900*1024**2 or free<max(10*1024**3,row['size']*2+3*1024**3):
+                        if memory_available()<1024**3 or free<max(10*1024**3,row['size']*2+3*1024**3):
                             print('streaming waiting for memory/disk reserve',flush=True)
                             await asyncio.sleep(30);continue
                         try:
-                            await self.process(bot,client,row)
+                            task=asyncio.create_task(self.process(bot,client,row))
+                            try:
+                                await self.monitor(task)
+                                await task
+                            finally:
+                                if not task.done():
+                                    task.cancel()
+                                    await asyncio.gather(task,return_exceptions=True)
                             failures=0
                             completed+=1
                             if limit and completed>=limit:
@@ -326,7 +410,7 @@ class Worker:
                             result=self.db.execute('SELECT state FROM playback_cache WHERE original_id=?',(row['original_id'],)).fetchone()
                             if result[0] in ('ready','failed'):
                                 await self.cleanup(bot,row)
-                        await asyncio.sleep(20)
+                        await asyncio.sleep(20 if failures else delay)
             finally:
                 await client.disconnect()
         finally:

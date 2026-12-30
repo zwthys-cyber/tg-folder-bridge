@@ -304,6 +304,8 @@ class Store:
                         "WHEN ?='interrupted' THEN restart_pending ELSE 0 END, "
                         "refresh_expected=CASE WHEN ? IN ('complete','cancelled') THEN 0 ELSE refresh_expected END WHERE id=?",
                         (state, expected, detail, state, state, state, state, job))
+        if state=='complete':
+            self.db.execute("INSERT OR REPLACE INTO playback_new VALUES(?,strftime('%s','now'))",(job,))
         self.db.commit()
 
     def queue_source_refresh(self, job, expected):

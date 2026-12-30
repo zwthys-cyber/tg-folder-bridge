@@ -7,6 +7,8 @@ VIDEO_SUFFIXES = {'.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v', '.ts', '.mpeg
 
 
 def ensure_schema(db):
+    from playback_policy import install_policy
+    install_policy(db)
     db.execute('CREATE TABLE IF NOT EXISTS playback_control (key TEXT PRIMARY KEY,value REAL NOT NULL)')
     db.execute('''CREATE TABLE IF NOT EXISTS playback_cache (
         original_id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'queued',
@@ -65,26 +67,30 @@ def probe_info(raw):
     duration = float(document['format'].get('duration') or video.get('duration') or 0)
     if duration <= 0 or int(video['width']) <= 0 or int(video['height']) <= 0:
         raise ValueError('InvalidVideoGeometryOrDuration')
+    compatible = video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
+    audio_ok = not audios or audios[0].get('codec_name') == 'aac'
     return dict(duration=duration, width=int(video['width']), height=int(video['height']),
-                copy=(video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
-                      and (not audios or audios[0].get('codec_name') == 'aac')))
+                video_copy=compatible, audio_copy=audio_ok, copy=compatible and audio_ok)
 
 
-def ffmpeg_command(source, target, info, size, *, force_transcode=False):
+def ffmpeg_command(source, target, info, size, *, force_transcode=False, threads=1):
     command = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-threads', '1', '-filter_threads', '1', '-protocol_whitelist','file', '-i', str(source),
                '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn']
     if info['copy'] and size <= MAX_UPLOAD and not force_transcode:
         command += ['-c', 'copy']
+    elif info.get('video_copy') and size <= MAX_UPLOAD and not force_transcode:
+        command += ['-c:v','copy','-c:a','aac','-b:a','128k']
     else:
         # ABR caps long/large files below the bot's 2 GiB upload limit.
         bitrate = min(4_000_000, int(MAX_UPLOAD * 8 * .85 / info['duration']) - 128_000)
         if bitrate < 100_000:
             raise ValueError('VideoTooLongForPlayableCopy')
-        command += ['-c:v', 'libx264', '-preset', 'veryfast', '-threads', '1',
+        command += ['-c:v', 'libx264', '-preset', 'veryfast', '-threads', str(threads),
                     '-pix_fmt', 'yuv420p', '-vf',
                     "scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2",
                     '-b:v', str(bitrate), '-maxrate', str(bitrate), '-bufsize', str(bitrate*2),
-                    '-c:a', 'aac', '-b:a', '128k']
+                    ]
+        command += ['-c:a','copy'] if info.get('audio_copy') and size <= MAX_UPLOAD else ['-c:a','aac','-b:a','128k']
     return command + ['-movflags', '+faststart', '-f', 'mp4', str(target)]
 
 
