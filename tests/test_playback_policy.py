@@ -43,6 +43,8 @@ class SmartPlayback(unittest.TestCase):
         self.assertFalse(reuse(self.db,row(0),'a','hash'))
         self.assertFalse(reuse(self.db,row(1),'a'))
         self.db.execute("UPDATE playback_cache SET state='ready',playable_id='verified' WHERE original_id='0'")
+        self.assertFalse(reuse(self.db,row(1),'a'))
+        self.db.execute("UPDATE playback_identity SET mode='native' WHERE original_id='0'")
         self.assertTrue(reuse(self.db,row(1),'a'))
         self.assertTrue(reuse(self.db,row(2),'b','hash'))
         self.assertEqual(row(2)['playable_id'],'verified')
@@ -65,5 +67,9 @@ class SmartPlayback(unittest.TestCase):
             info=probe_info(json.dumps(dict(format=dict(duration=4),streams=[
                 dict(codec_type='video',codec_name=video,width=32,height=32,pix_fmt='yuv420p'),
                 dict(codec_type='audio',codec_name=audio)])))
+            if video!='h264':
+                with self.assertRaisesRegex(ValueError,'OriginalOnly'):
+                    ffmpeg_command('a','b',info,200)
+                continue
             args=ffmpeg_command('a','b',info,200,threads=2)
             self.assertEqual((args[args.index('-c:v')+1],args[args.index('-c:a')+1]),expected)

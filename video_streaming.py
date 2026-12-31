@@ -38,7 +38,7 @@ def seed(db, items, priority=0):
 def playable(db, item):
     if item['kind'] not in {'document','video'}:
         return item
-    row = db.execute("SELECT playable_id,width,height,duration FROM playback_cache WHERE original_id=? AND state='ready'",
+    row = db.execute("SELECT playable_id,width,height,duration FROM playback_cache JOIN playback_identity USING(original_id) WHERE original_id=? AND state='ready' AND mode IN ('native','remux','audio','verified_copy')",
                      (item['file_id'],)).fetchone()
     if not row:
         return item
@@ -68,30 +68,22 @@ def probe_info(raw):
     if duration <= 0 or int(video['width']) <= 0 or int(video['height']) <= 0:
         raise ValueError('InvalidVideoGeometryOrDuration')
     compatible = video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
-    audio_ok = not audios or audios[0].get('codec_name') == 'aac'
+    audio_index = next((i for i,x in enumerate(audios) if x.get('codec_name')=='aac'),0)
+    audio_ok = not audios or audios[audio_index].get('codec_name')=='aac'
     return dict(duration=duration, width=int(video['width']), height=int(video['height']),
-                video_copy=compatible, audio_copy=audio_ok, copy=compatible and audio_ok)
+                video_copy=compatible, audio_copy=audio_ok, audio_map=f'0:a:{audio_index}?',
+                copy=compatible and audio_ok and audio_index==0)
 
 
-def ffmpeg_command(source, target, info, size, *, force_transcode=False, threads=1):
-    command = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-threads', '1', '-filter_threads', '1', '-protocol_whitelist','file', '-i', str(source),
-               '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn']
-    if info['copy'] and size <= MAX_UPLOAD and not force_transcode:
-        command += ['-c', 'copy']
-    elif info.get('video_copy') and size <= MAX_UPLOAD and not force_transcode:
-        command += ['-c:v','copy','-c:a','aac','-b:a','128k']
-    else:
-        # ABR caps long/large files below the bot's 2 GiB upload limit.
-        bitrate = min(4_000_000, int(MAX_UPLOAD * 8 * .85 / info['duration']) - 128_000)
-        if bitrate < 100_000:
-            raise ValueError('VideoTooLongForPlayableCopy')
-        command += ['-c:v', 'libx264', '-preset', 'veryfast', '-threads', str(threads),
-                    '-pix_fmt', 'yuv420p', '-vf',
-                    "scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                    '-b:v', str(bitrate), '-maxrate', str(bitrate), '-bufsize', str(bitrate*2),
-                    ]
-        command += ['-c:a','copy'] if info.get('audio_copy') and size <= MAX_UPLOAD else ['-c:a','aac','-b:a','128k']
-    return command + ['-movflags', '+faststart', '-f', 'mp4', str(target)]
+def ffmpeg_command(source, target, info, size, *, threads=1):
+    # Never resize, set a video bitrate, or re-encode a video track.
+    if not info['video_copy'] or size > MAX_UPLOAD:
+        raise ValueError('OriginalOnly')
+    command = ['ffmpeg','-nostdin','-v','error','-y','-threads','1',
+               '-protocol_whitelist','file','-i',str(source),'-map','0:v:0',
+               '-map',info.get('audio_map','0:a:0?'),'-sn','-dn','-c:v','copy']
+    command += ['-c:a','copy'] if info['audio_copy'] else ['-c:a','aac','-b:a','192k']
+    return command + ['-movflags','+faststart','-f','mp4',str(target)]
 
 
 def faststart(path):
