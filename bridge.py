@@ -862,16 +862,6 @@ class Bridge(PersonalCatalog, Operations, BrowseNavigation, WholeDelivery, Notif
         raise ApplicationHandlerStop
 
     async def send_stored(self, bot, chat_id, item, use_preview=True):
-        if use_preview and not item.get('preview_file_id') and '_original' not in item:
-            from video_streaming import playable, originals, rejected
-            resolved = playable(self.store.db,item)
-            if resolved is not item:
-                try:
-                    return await self.send_stored(bot,chat_id,resolved,use_preview=False)
-                except BadRequest as exc:
-                    if not rejected(exc):
-                        raise
-                    originals(self.store.db,[resolved])
         # Use this bot's own file_id: retrieval survives deletion of the inbox message.
         if use_preview and item.get('preview_file_id'):
             markup = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -888,8 +878,6 @@ class Bridge(PersonalCatalog, Operations, BrowseNavigation, WholeDelivery, Notif
             if kind != 'video_note':
                 kwargs['caption'] = item.get('caption', '')[:1024]
                 kwargs['parse_mode'] = None
-            if '_original' in item:
-                kwargs['supports_streaming']=True
             method = getattr(bot, f'send_{kind}')
         try:
             return await method(**kwargs)
