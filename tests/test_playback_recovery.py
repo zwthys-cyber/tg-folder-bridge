@@ -26,6 +26,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                   raw_text=marker,date=datetime.now(timezone.utc))
 
     async def test_resume_after_unique_match_without_resending(self):
+        self.db.execute("INSERT INTO playback_identity(original_id,mode) VALUES('a','remux')")
         marker=begin(self.db,'a','playable',8,dict(width=24,height=32,duration=4))
         recover(self.db)
         msg=self.message(marker)

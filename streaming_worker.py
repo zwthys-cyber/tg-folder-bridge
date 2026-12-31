@@ -151,20 +151,20 @@ class Worker:
     def mode(self,original,name):
         with self.db:
             self.db.execute('UPDATE playback_identity SET mode=? WHERE original_id=?',(name,original))
-        print('streaming completed mode='+name,flush=True)
+        print('streaming selected mode='+name,flush=True)
 
     async def verify(self, bot, client, packed, document):
         ids = []
         try:
             self.phase = 'single'
-            one = await bot.send_video(self.owner, packed, supports_streaming=True, disable_notification=True)
+            one = await bot.send_video(self.owner, packed, supports_streaming=True, disable_notification=True, read_timeout=60, connect_timeout=20)
             ids.append(one.message_id)
             if not one.video or one.video.mime_type != 'video/mp4':
                 raise ValueError('SingleVideoRejected')
             ref = one.video.file_id
             self.phase = 'album'
             album = await bot.send_media_group(self.owner,
-                [InputMediaVideo(ref, supports_streaming=True) for _ in range(2)], disable_notification=True)
+                [InputMediaVideo(ref, supports_streaming=True) for _ in range(2)], disable_notification=True, read_timeout=60, connect_timeout=20)
             ids.extend(m.message_id for m in album)
             if len(album)!=2 or any(not m.video or m.video.file_unique_id!=one.video.file_unique_id for m in album):
                 raise ValueError('AlbumRejected')
@@ -210,6 +210,9 @@ class Worker:
         original = row['original_id']
         self.update(original, state='working', attempts=row['attempts']+1, error='')
         if row['upload_message']:
+            if not self.db.execute("SELECT 1 FROM playback_identity WHERE original_id=? AND mode IN ('remux','audio')",(original,)).fetchone():
+                self.update(original,state='original',error='UnverifiedQuality')
+                return
             self.phase = 'resume_upload'
             sent = await client.get_messages(self.owner,ids=row['upload_message'])
             await self.finish(bot,client,original,sent,row)
@@ -227,7 +230,7 @@ class Worker:
                 if row['original_kind'] not in {'video','document','animation'}:
                     raise ValueError('UnsupportedVideoSourceType')
                 reply = await getattr(bot,'send_'+row['original_kind'])(self.owner, original,
-                    caption=marker, disable_notification=True, read_timeout=120)
+                    caption=marker, disable_notification=True, read_timeout=120, connect_timeout=20)
                 row['stage_message'] = reply.message_id
                 acknowledge(self.db,original,'source',reply.message_id)
                 try:
@@ -255,25 +258,23 @@ class Worker:
                 return
             self.phase = 'probe'
             info = await probe(source)
-            if info['width']*info['height']>1920*1080 or memory_available()<1024**3:
-                self.threads=1
-            mode='transcode'
-            if row['size']<=MAX_UPLOAD and info['video_copy']:
-                mode='remux' if info['copy'] else 'audio'
+            if not info['video_copy'] or row['size']>MAX_UPLOAD:
+                self.update(original,state='original',error='OriginalOnly')
+                return
+            mode='remux' if info['audio_copy'] else 'audio'
             self.phase=mode
-            print('streaming phase='+mode+' threads='+str(self.threads),flush=True)
+            print('streaming phase='+mode+' video=copy',flush=True)
             try:
-                await command(ffmpeg_command(source,target,info,row['size'],threads=self.threads))
-                if target.stat().st_size>MAX_UPLOAD:raise ValueError('TooLarge')
+                await command(ffmpeg_command(source,target,info,row['size']))
+                self.phase = 'validate'
+                output = await probe(target)
+                if (not output['copy'] or not faststart(target) or target.stat().st_size > MAX_UPLOAD
+                        or (info['width'],info['height']) != (output['width'],output['height'])
+                        or abs(output['duration']-info['duration']) > max(2, info['duration']*.01)):
+                    raise ValueError('PlayableCopyValidationFailed')
             except ValueError:
-                if mode=='transcode':raise
-                self.phase=mode='transcode'
-                await command(ffmpeg_command(source,target,info,row['size'],force_transcode=True,threads=self.threads))
-            self.phase = 'validate'
-            output = await probe(target)
-            if (not output['copy'] or not faststart(target) or target.stat().st_size > MAX_UPLOAD
-                    or abs(output['duration']-info['duration']) > max(2, info['duration']*.01)):
-                raise ValueError('PlayableCopyValidationFailed')
+                self.update(original,state='original',error='CopyUnavailable')
+                return
             # Source can be removed now: the original is still retained in Telegram.
             self.phase = 'seek'
             frame = await command(['ffmpeg','-nostdin','-v','error','-threads','1','-ss',
@@ -285,6 +286,7 @@ class Worker:
             self.phase = 'upload_bytes'
             uploaded = await upload_file(client, target, lambda *_: None, workers=2)
             self.phase = 'send_upload'
+            self.mode(original,mode)
             marker = begin(self.db,original,'playable',target.stat().st_size,output)
             sent = await client.send_file(self.owner, uploaded, caption=marker,
                 silent=True, force_document=False, supports_streaming=True,
@@ -294,7 +296,6 @@ class Worker:
             row['upload_message'] = sent.id
             acknowledge(self.db, original, 'playable', sent.id)
             await self.finish(bot,client,original,sent,output)
-            self.mode(original,mode)
             target.unlink()
             row['upload_message'] = sent.id
 
@@ -334,7 +335,7 @@ class Worker:
                                local_mode=(base.startswith('http://127.'))) as bot:
                     if (await client.get_me()).id != (await bot.get_me()).id:
                         raise ValueError('BotIdentityMismatch')
-                    for stale in self.db.execute("SELECT * FROM playback_cache WHERE state IN ('ready','failed') AND (stage_message IS NOT NULL OR upload_message IS NOT NULL)").fetchall():
+                    for stale in self.db.execute("SELECT * FROM playback_cache WHERE state IN ('ready','failed','original') AND (stage_message IS NOT NULL OR upload_message IS NOT NULL)").fetchall():
                         await self.cleanup(bot,dict(stale))
                     completed=0;failures=0;last_seed=time.monotonic()
                     while True:
@@ -408,7 +409,7 @@ class Worker:
                                 failures=0
                         finally:
                             result=self.db.execute('SELECT state FROM playback_cache WHERE original_id=?',(row['original_id'],)).fetchone()
-                            if result[0] in ('ready','failed'):
+                            if result[0] in ('ready','failed','original'):
                                 await self.cleanup(bot,row)
                         await asyncio.sleep(20 if failures else delay)
             finally:

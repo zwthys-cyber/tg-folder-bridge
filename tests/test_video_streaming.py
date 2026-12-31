@@ -31,6 +31,10 @@ class StreamingIndex(unittest.TestCase):
         self.assertEqual(self.db.execute('select count(*) from playback_cache').fetchone()[0],1)
         self.assertIs(playable(self.db,original),original)
         self.db.execute("update playback_cache set state='ready',playable_id='stream',width=32,height=24,duration=4")
+        self.assertIs(playable(self.db,original),original)
+        self.db.execute("INSERT INTO playback_identity(original_id,mode) VALUES('original','transcode')")
+        self.assertIs(playable(self.db,original),original)
+        self.db.execute("UPDATE playback_identity SET mode='remux'")
         result=playable(self.db,original)
         self.assertEqual((result['kind'],result['file_id'],result['supports_streaming']),('video','stream',True))
         self.assertEqual((original['kind'],original['file_id']),('document','original'))
@@ -47,7 +51,7 @@ class StreamingIndex(unittest.TestCase):
 
 class StreamingWorker(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'ffmpeg not installed')
-    async def test_actual_remux_and_transcode_keep_duration_and_faststart_without_upscaling(self):
+    async def test_remux_identical_video_and_reject_transcoding(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             for codec in ('libx264','mpeg4'):
@@ -55,7 +59,14 @@ class StreamingWorker(unittest.IsolatedAsyncioTestCase):
                 await command(['ffmpeg','-nostdin','-v','error','-y','-f','lavfi','-i',
                                'color=c=blue:s=32x24:r=10:d=0.6','-c:v',codec,'-threads','1',str(source)],30)
                 info=await probe(source)
+                if codec!='libx264':
+                    with self.assertRaisesRegex(ValueError,'OriginalOnly'):
+                        ffmpeg_command(source,target,info,source.stat().st_size)
+                    continue
                 await command(ffmpeg_command(source,target,info,source.stat().st_size),30)
+                async def video_hash(path):
+                    return await command(['ffmpeg','-v','error','-i',str(path),'-map','0:v:0','-c:v','copy','-f','hash','-'])
+                self.assertEqual(await video_hash(source),await video_hash(target))
                 output=await probe(target)
                 self.assertTrue(output['copy']);self.assertTrue(faststart(target))
                 self.assertEqual((output['width'],output['height']),(32,24))
@@ -68,6 +79,7 @@ class StreamingWorker(unittest.IsolatedAsyncioTestCase):
             for item in items:store.add_file('job',(1,item['source_message']),NS(chat_id=7,message_id=1),item['file_id'],'document')
             seed(store.db,[dict(items[1],source_kind='video')])
             store.db.execute("update playback_cache set state='ready',playable_id='stream',width=32,height=24,duration=4")
+            store.db.execute("INSERT INTO playback_identity(original_id,mode) SELECT original_id,'remux' FROM playback_cache")
             store.db.commit()
             class Runtime(WholeDelivery):
                 def can_view(self,job,uid):return True
@@ -96,6 +108,7 @@ class StreamingWorker(unittest.IsolatedAsyncioTestCase):
                     seed(store.db,[dict(kind='document',file_id=str(i),source_kind='video',file_size=10)])
                 with store.db:
                     store.db.execute("update playback_cache set state='ready',playable_id='v'||original_id,duration=3")
+                    store.db.execute("INSERT INTO playback_identity(original_id,mode) SELECT original_id,'remux' FROM playback_cache")
                 class Runtime(WholeDelivery):
                     def can_view(self,job,uid):return True
                 app=Runtime()
