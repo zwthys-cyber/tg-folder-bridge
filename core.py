@@ -105,8 +105,6 @@ def source_entry(message, position):
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
-        from video_streaming import ensure_schema
-        ensure_schema(self.db)
         self.db.row_factory = sqlite3.Row
         had_notices=self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_events'").fetchone()
         self.db.executescript('''
@@ -304,8 +302,6 @@ class Store:
                         "WHEN ?='interrupted' THEN restart_pending ELSE 0 END, "
                         "refresh_expected=CASE WHEN ? IN ('complete','cancelled') THEN 0 ELSE refresh_expected END WHERE id=?",
                         (state, expected, detail, state, state, state, state, job))
-        if state=='complete':
-            self.db.execute("INSERT OR REPLACE INTO playback_new VALUES(?,strftime('%s','now'))",(job,))
         self.db.commit()
 
     def queue_source_refresh(self, job, expected):

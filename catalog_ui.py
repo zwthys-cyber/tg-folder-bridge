@@ -148,36 +148,20 @@ async def send_file_page(bot, chat, job, items, page, send_one, progress=None, f
         if progress is not None:
             progress.record_details()
     selected = groups[page-1]
-    from video_streaming import playable, originals, rejected
-    from telegram.error import BadRequest
-    store = getattr(getattr(send_one,'__self__',None),'store',None)
-    if store is not None:
-        selected = [playable(store.db,x) for x in selected]
     album = []
     media_types = {'document': InputMediaDocument, 'video': InputMediaVideo}
 
     async def flush():
-        try:
-            if len(album) >= 2:
-                media_type = media_types[album[0]['kind']]
-                await bot.send_media_group(chat_id=chat, media=[media_type(
-                    media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None,
-                    **({'supports_streaming':True} if '_original' in x else {}))
-                    for x in album])
-            elif album:
-                if album[0]['kind']=='document':
-                    await send_one(bot,chat,album[0],use_preview=False)
-                else:
-                    await send_one(bot,chat,album[0])
-        except BadRequest as exc:
-            if not rejected(exc) or not any('_original' in x for x in album):
-                raise
-            for original in originals(store.db,album):
-                await send_one(bot,chat,original,use_preview=False)
-                if progress is not None:
-                    progress.record([original])
-            album.clear()
-            return
+        if len(album) >= 2:
+            media_type = media_types[album[0]['kind']]
+            await bot.send_media_group(chat_id=chat, media=[media_type(
+                media=x['file_id'], caption=x.get('caption', '')[:1024], parse_mode=None)
+                for x in album])
+        elif album:
+            if album[0]['kind'] == 'document':
+                await send_one(bot, chat, album[0], use_preview=False)
+            else:
+                await send_one(bot, chat, album[0])
         if album and progress is not None:
             progress.record(album)
         album.clear()
